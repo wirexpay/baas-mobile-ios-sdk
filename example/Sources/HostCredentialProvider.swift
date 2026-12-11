@@ -2,26 +2,6 @@ import Foundation
 import UIKit
 import WirexMobileSDK
 
-/// Non-secret launch arguments, so the example can be driven by a script.
-///
-/// Credentials and identity are NOT passed here: a bearer, token or card id in a process's argument
-/// vector is visible in `ps` and in crash logs. They are entered in the app instead (the
-/// "credentials" box). What remains on the command line is a 3DS URL to seed and which tab to open —
-/// neither is a secret.
-enum LaunchArgs {
-    private static func value(_ flag: String) -> String {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return "" }
-        return arguments[index + 1]
-    }
-
-    /// The orchestrator address a real host would read from `three_ds_state.url`. Seeded from a launch
-    /// argument; editable on screen, since each step-up mints a new URL. Not a secret.
-    static var threeDsUrl: String { value("-wirexThreeDsUrl") }
-    /// Which tab to open on. `collect` or nothing.
-    static var screen: String { value("-wirexScreen") }
-}
-
 /// What a partner application has to implement.
 ///
 /// This is the entire integration contract for authentication: the SDK never manages a user session,

@@ -7,6 +7,10 @@ Wirex card and wallet features for a partner iOS app. The partner app never hand
 - **Collect** (`WirexCollect`, `WirexCollectForm`) takes a card the user is entering and returns a
   token in place of the card values.
 - **Wallet top-up** (`WirexWalletCheckoutView`) hosts the Wirex checkout with Apple Pay.
+- **Trade** (`WirexTrade`) buys and sells US stocks and coins from the user's account. It draws no
+  view, and the host app signs each step.
+- **Crypto** (`WirexCrypto`) sends from the user's account to any network, and makes deposit
+  addresses. It draws no view, and the host app signs each step.
 
 Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 
@@ -31,15 +35,21 @@ https://github.com/wirexpay/baas-mobile-ios-sdk
 Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/wirexpay/baas-mobile-ios-sdk", from: "0.3.15")
+.package(url: "https://github.com/wirexpay/baas-mobile-ios-sdk", from: "0.4.7")
 ```
 
 Then add the `WirexMobileSDK` product to your target.
 
 ### CocoaPods
 
+CocoaPods trunk is read-only since 2 December 2026, so `WirexMobileSDK` is published to the Wirex specs
+repository. Name it in the Podfile, above the CocoaPods CDN:
+
 ```ruby
-pod 'WirexMobileSDK', '~> 0.3.15'
+source 'https://github.com/wirexpay/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
+pod 'WirexMobileSDK', '~> 0.4.7'
 ```
 
 Both install the same `WirexMobileSDK.xcframework`, attached to the GitHub release of each version.
@@ -64,6 +74,15 @@ The SDK never issues credentials. The host implements `WirexCredentialProvider`,
 - the user's email and wallet address.
 
 The SDK asks for a token when it needs one, so the host never has to push tokens in advance.
+
+Trade takes two objects of its own:
+
+- a `WirexTradeTokenProvider`, which supplies the user's access token;
+- a `WirexTradeSigner`, which gives the owner's address and signs each 32-byte hash the SDK hands
+  it. The SDK never holds a key.
+
+Crypto takes the same two objects: `WirexCryptoTokenProvider` and `WirexCryptoSigner` are aliases of
+the Trade protocols, so one of each serves both.
 
 ## Documentation
 

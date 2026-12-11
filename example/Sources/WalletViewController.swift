@@ -18,7 +18,7 @@ final class WalletViewController: UIViewController {
     // configuration for that name — the screen then shows the reason instead of a broken checkout.
     private var config: WirexWalletConfig?
     private var unavailableReason: String?
-    /// The environment NAME the config was resolved for, so a Config-tab change can re-resolve.
+    /// The environment NAME the config was resolved for, so a Config-screen change can re-resolve.
     private var configuredEnvironment = ""
     private let cache = MemoryAvailabilityCache()
 
@@ -38,6 +38,7 @@ final class WalletViewController: UIViewController {
     private let expiresSecondsField = UITextField()
     /// TOKEN MODE. Pasted for one run, held in memory only, never logged or shown back.
     private let checkoutTokenField = UITextField()
+    private let chainIdField = UITextField()
     private let providerNameField = UITextField()
 
     private let checkoutContainer = UIView()
@@ -75,7 +76,7 @@ final class WalletViewController: UIViewController {
         resolveConfig()
     }
 
-    /// Resolves the wallet config from the Config tab's environment NAME. Re-run when it changes.
+    /// Resolves the wallet config from the Config screen's environment NAME. Re-run when it changes.
     private func resolveConfig() {
         let name = LiveConfig.shared.environment
         configuredEnvironment = name
@@ -94,16 +95,17 @@ final class WalletViewController: UIViewController {
         }
     }
 
-    /// A seed link (deep link or the Config tab's field) may carry the checkout token, estimation id and
-    /// provider: prefill those fields, so a QA device needs no typing. They stay editable.
+    /// A seed link (deep link or the Config screen's field) may carry the checkout token, estimation id and
+    /// provider: prefill those fields, so a test device needs no typing. They stay editable. The chain defaults to
+    /// the Config screen's chain id: the one "Fetch estimate" prices on, so the token and the estimate live on it.
     private func syncSeededFields() {
-        for (field, key) in [(checkoutTokenField, "checkoutToken"), (estimationIdField, "estimationId"), (providerNameField, "walletProvider")] {
+        for (field, key) in [(checkoutTokenField, "checkoutToken"), (estimationIdField, "estimationId"), (providerNameField, "walletProvider"), (chainIdField, "chainId")] {
             let seeded = LiveConfig.shared.credential(key)
             if !seeded.isEmpty, field.text != seeded, !field.isFirstResponder { field.text = seeded }
         }
     }
 
-    /// The environment chip on the Config tab changed: what was built for the old one is torn down.
+    /// The environment chip on the Config screen changed: what was built for the old one is torn down.
     @objc private func credentialsDidChange() {
         syncSeededFields()
         guard LiveConfig.shared.environment != configuredEnvironment else { return }
@@ -200,6 +202,13 @@ final class WalletViewController: UIViewController {
         checkout?.destroy()
         checkout?.removeFromSuperview()
 
+        let auth: WirexWalletCheckoutAuth?
+        do {
+            auth = try currentAuth()
+        } catch {
+            log.append("refused by the SDK: \(error)")
+            return
+        }
         let quote = currentQuote()
         let checkout = WirexWalletCheckoutView(
             config: config,
@@ -209,7 +218,7 @@ final class WalletViewController: UIViewController {
             buttons: nil,
             branding: nil,
             strings: nil,
-            auth: currentAuth(),
+            auth: auth,
             provider: trimmedOrNil(providerNameField.text)
             // debug: omitted — never make the payment web view inspectable in a shipped app.
         )
@@ -225,7 +234,7 @@ final class WalletViewController: UIViewController {
         ])
         self.checkout = checkout
         mountedProviderConfig = providerConfig
-        log.append("mounted: estimationId=\(quote.estimationId) mode=\(modeName) — waiting for ready")
+        log.append("mounted: estimationId=\(quote.estimationId) mode=\(modeName) chainId=\(auth?.chainId ?? "none, the company's") — waiting for ready")
     }
 
     @objc private func rearm() {
@@ -234,11 +243,19 @@ final class WalletViewController: UIViewController {
             log.append("nothing mounted — Mount checkout first")
             return
         }
+        let auth: WirexWalletCheckoutAuth?
+        do {
+            auth = try currentAuth()
+        } catch {
+            log.append("refused by the SDK: \(error)")
+            return
+        }
         quoteCounter += 1
         estimationIdField.text = "example-\(quoteCounter)"
         let quote = currentQuote()
-        checkout.rearm(quote: quote, providerConfig: providerConfig, auth: currentAuth(), provider: trimmedOrNil(providerNameField.text))
-        log.append("rearm: estimationId=\(quote.estimationId) freshToken=\(currentAuth() != nil) — iOS reloads; expect ready again")
+        checkout.rearm(quote: quote, providerConfig: providerConfig, auth: auth, provider: trimmedOrNil(providerNameField.text))
+        // An auth without a chain keeps the chain of the mounted checkout (the SDK carries it).
+        log.append("rearm: estimationId=\(quote.estimationId) freshToken=\(auth != nil) chainId=\(auth?.chainId ?? "kept") — iOS reloads; expect ready again")
     }
 
     // MARK: - Events
@@ -286,11 +303,14 @@ final class WalletViewController: UIViewController {
 
     // MARK: - Token mode / quote
 
-    private func currentAuth() -> WirexWalletCheckoutAuth? {
-        trimmedOrNil(checkoutTokenField.text).map { WirexWalletCheckoutAuth(checkoutToken: $0) }
+    /// The token-mode auth from the fields, or nil for legacy. Throws `WirexWalletChainIdError` for a chain id that
+    /// is not a positive whole number of at most 12 digits.
+    private func currentAuth() throws -> WirexWalletCheckoutAuth? {
+        guard let token = trimmedOrNil(checkoutTokenField.text) else { return nil }
+        return try WirexWalletCheckoutAuth(checkoutToken: token, chainId: trimmedOrNil(chainIdField.text))
     }
 
-    private var modeName: String { currentAuth() == nil ? "legacy" : "token" }
+    private var modeName: String { trimmedOrNil(checkoutTokenField.text) == nil ? "legacy" : "token" }
 
     private func currentQuote() -> WirexWalletQuote {
         let sourceCurrency = text(sourceCurrencyField, fallback: "EUR")
@@ -361,6 +381,10 @@ final class WalletViewController: UIViewController {
         checkoutTokenField.isSecureTextEntry = true
         configureField(providerNameField, text: "")
         providerNameField.placeholder = "estimate's provider name (optional)"
+        configureField(chainIdField, text: "")
+        chainIdField.placeholder = "the token's chain (empty = the company's)"
+        chainIdField.keyboardType = .numbersAndPunctuation
+        syncSeededFields()
 
         checkoutContainer.backgroundColor = UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0, alpha: 1)
         checkoutContainer.layer.cornerRadius = 12
@@ -384,6 +408,7 @@ final class WalletViewController: UIViewController {
             labeledRow("expires in (s)", expiresSecondsField),
             caption("Token mode"),
             labeledRow("top-up token", checkoutTokenField),
+            labeledRow("chainId", chainIdField),
             labeledRow("provider", providerNameField),
             actionButton("Mount checkout", action: #selector(mount)),
             actionButton("New quote (rearm)", action: #selector(rearm)),
@@ -412,7 +437,7 @@ final class WalletViewController: UIViewController {
         Task { await performFetchEstimate() }
     }
 
-    /// Prices a top-up with the documented Wirex BaaS API using the bearer on the Config tab, and fills
+    /// Prices a top-up with the documented Wirex BaaS API using the bearer on the Config screen, and fills
     /// the estimation id. Pricing a top-up is the partner backend's job; this is a convenience to
     /// verify a token and get a real id without a backend. The SDK only consumes the id.
     private func performFetchEstimate() async {
@@ -426,7 +451,7 @@ final class WalletViewController: UIViewController {
         let email = cfg.credential("email")
         // https only: the bearer goes to whatever is typed here. The chain id is required by the API.
         guard base.hasPrefix("https://"), !bearer.isEmpty, !chainId.isEmpty else {
-            log.append("Fetch estimate: set an https BaaS API URL, a bearer and the chain id on the Config tab")
+            log.append("Fetch estimate: set an https BaaS API URL, a bearer and the chain id on the Config screen")
             return
         }
         var headers = ["Authorization": "Bearer \(bearer)", "X-Chain-Id": chainId, "Content-Type": "application/json"]
@@ -435,7 +460,7 @@ final class WalletViewController: UIViewController {
         } else if !email.isEmpty {
             headers["X-User-Email"] = email
         } else {
-            log.append("Fetch estimate: set a user wallet or email on the Config tab")
+            log.append("Fetch estimate: set a user wallet or email on the Config screen")
             return
         }
         let currency = text(destinationCurrencyField, fallback: "EUR")

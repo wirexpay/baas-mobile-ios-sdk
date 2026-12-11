@@ -25,7 +25,7 @@ final class ConsoleLogSink: WirexLogSink, WirexWalletLogSink {
         emit(level: "\(level)", event: event, fields: fields)
     }
 
-    /// The console and the diagnostic log the Config tab shares — the same scrubbed line in both.
+    /// The console and the diagnostic log the Config screen shares — the same scrubbed line in both.
     private func emit(level: String, event: String, fields: [String: String]) {
         let rendered = fields.sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }

@@ -1,6 +1,6 @@
 import UIKit
 
-/// A scrolling, append-only log with timestamps. The Availability and Checkout tabs share it so a
+/// A scrolling, append-only log with timestamps. The Availability and Checkout screens share it so a
 /// run on this platform can be compared line by line with the same run on the other three.
 final class EventLogView: UITextView {
     init() {
