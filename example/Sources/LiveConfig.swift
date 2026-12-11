@@ -381,6 +381,16 @@ enum ConfigValueLog {
             }
             return "<\(value.count) chars, not a JWT>\(spaces)"
         }
+        // A checkout token is a secret whatever its shape: its length only.
+        if lower.contains("checkouttoken") { return "<\(value.count) chars>\(spaces)" }
+        // The 3DS URL carries the backend's session in its query: its origin only, as the 3DS screen logs it.
+        if lower.contains("threedsurl") {
+            let url = URLComponents(string: trimmed)
+            let origin = url.flatMap { parts in parts.scheme.flatMap { scheme in parts.host.map { "\(scheme)://\($0)" } } }
+            return "\(origin ?? "<not a url>") (\(value.count) chars)\(spaces)"
+        }
+        // Personal data: its length only.
+        if lower.contains("email") || lower.contains("cardholder") { return "<\(value.count) chars>\(spaces)" }
         var shown = trimmed
         for (pattern, keep) in [("0x[0-9a-fA-F]{40}", true), ("[A-Za-z0-9+/_=-]{48,}", false)] {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }

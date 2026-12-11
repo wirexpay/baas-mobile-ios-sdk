@@ -47,6 +47,32 @@ enum TradeGuards {
         )
     }
 
+    /// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee.
+    static let beforeFunding: Set<WirexTradeStep> = [.store, .submit, .fundRequest, .fundExecute]
+    /// Base, where a buy's funding is a plain transfer with no fee.
+    static let baseChainId = "8453"
+    static let feeUnknown =
+        "refused: the transfer fee of this production Arc buy is not known; resume it with the quote that made it, in the same run"
+
+    /// Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds
+    /// it, is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc
+    /// is refused: the CCTP fee the funding adds cannot be read from the order.
+    static func resumeRefusal(environment: String, order: WirexTradeOpenOrder, heldQuote: WirexTradeQuote?, chainId: String) -> String? {
+        if let heldQuote, heldQuote.orderId == order.orderId { return refusal(environment: environment, quote: heldQuote) }
+        return resumeRefusal(
+            environment: environment, orderRefusal: refusal(environment: environment, order: order),
+            isBuy: order.side == .buy, nextStep: order.nextStep, chainId: chainId
+        )
+    }
+
+    /// The rule for an order with no held quote, on its parts, so a test can drive it.
+    static func resumeRefusal(environment: String, orderRefusal: String?, isBuy: Bool, nextStep: WirexTradeStep?, chainId: String) -> String? {
+        guard environment == "production" else { return nil }
+        if let orderRefusal { return orderRefusal }
+        let fundingAhead = isBuy && nextStep.map { beforeFunding.contains($0) } == true
+        return fundingAhead && chainId.trimmingCharacters(in: .whitespaces) != baseChainId ? feeUnknown : nil
+    }
+
     /// What a send's token counts as in USD: dollar coins at face value, euro coins at 1.25.
     static let sendRates: [String: Decimal] = [
         "USDC": 1, "USDT": 1, "WUSD": 1, "EURC": Decimal(string: "1.25")!, "WEUR": Decimal(string: "1.25")!,

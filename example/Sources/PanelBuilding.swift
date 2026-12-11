@@ -117,6 +117,13 @@ extension PanelBuilding {
         (try? TradeIdentity.current())?.scope ?? LiveConfig.shared.environment
     }
 
+    /// What a screen's shown results belong to: the engine's scope, and the company and host its login names. A
+    /// screen clears what it shows, and drops what a running call answers, when this changes.
+    func resultsScope() -> String {
+        let config = LiveConfig.shared
+        return [configScope(), config.credential("companyId"), config.credential("baasApiUrl")].joined(separator: "|")
+    }
+
     /// True when the screens can sign. Else the label shows why not, and nothing is asked of the SDK.
     func canSign(_ show: (String) -> Void) -> Bool {
         guard let identity = try? TradeIdentity.current(), identity.isReadOnly else { return true }

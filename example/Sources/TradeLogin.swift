@@ -26,7 +26,8 @@ actor TradeLogin {
     }
 
     private var session: Session?
-    private var inFlight: (scope: String, task: Task<Session, Error>)?
+    /// The logins running now, by scope. A caller for another scope never ends or replaces one that runs.
+    private var inFlight: [String: Task<Session, Error>] = [:]
 
     func accessToken() async throws -> String {
         let config = LiveConfig.shared
@@ -37,11 +38,12 @@ actor TradeLogin {
         if let session, session.scope == request.scope, session.expiresAt.timeIntervalSinceNow > 30 {
             return session.bearer
         }
-        // One login at a time per scope: parallel reads share it instead of each spending an attempt.
-        if let inFlight, inFlight.scope == request.scope { return try await inFlight.task.value.bearer }
+        // One login at a time per scope: parallel reads share it instead of each spending an attempt. The actor is
+        // reentrant at the await, so each scope keeps its own task, and only that task's caller removes it.
+        if let running = inFlight[request.scope] { return try await running.value.bearer }
         let task = Task { try await Self.login(request) }
-        inFlight = (request.scope, task)
-        defer { inFlight = nil }
+        inFlight[request.scope] = task
+        defer { if inFlight[request.scope] == task { inFlight[request.scope] = nil } }
         let fresh = try await task.value
         session = fresh
         return fresh.bearer

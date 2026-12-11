@@ -54,6 +54,11 @@ final class CryptoViewController: UIViewController, PanelBuilding {
     private var pending: [WirexPendingSend] = []
     private var stepLabels: [WirexCryptoStep: UILabel] = [:]
     private var busy = false
+    /// Moves when the identity, chain, environment, company or host changes, so a call that started before shows
+    /// nothing and holds no quote.
+    private var epoch = 0
+    /// What the shown results belong to: see `resultsScope()`.
+    private var shownScope = ""
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -61,8 +66,9 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         view.backgroundColor = Theme.bg
         buildLayout()
         refreshSigner()
+        shownScope = resultsScope()
         NotificationCenter.default.addObserver(
-            self, selector: #selector(refreshSigner), name: LiveConfig.credentialsDidChange, object: nil,
+            self, selector: #selector(credentialsChanged), name: LiveConfig.credentialsDidChange, object: nil,
         )
     }
 
@@ -177,6 +183,31 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         syncButtons()
     }
 
+    /// A new identity, chain, environment, company or host: everything shown for the old one goes, its quotes with
+    /// it, and a call that started before shows nothing. Any other Config edit only refreshes the signer line.
+    @objc private func credentialsChanged() {
+        refreshSigner()
+        let scope = resultsScope()
+        guard scope != shownScope else { return }
+        shownScope = scope
+        epoch += 1
+        balances = []
+        held = [:]
+        current = nil
+        currentScope = ""
+        pending = []
+        renderPending()
+        resetSteps()
+        [balancesLabel, quoteLabel, sendLabel, pendingLabel, depositLabel].forEach {
+            $0.text = "—"
+            $0.textColor = Theme.textDim
+        }
+        syncButtons()
+    }
+
+    /// True while the call that started at `at` is still the screen's own: no Config change since.
+    private func isLive(_ at: Int) -> Bool { at == epoch }
+
     private func pickNetwork(_ code: String) {
         network = code
         networkButton.setTitle("\(code) ▾", for: .normal)
@@ -185,8 +216,10 @@ final class CryptoViewController: UIViewController, PanelBuilding {
     // MARK: - Balances
 
     @objc private func readBalances() {
-        run("Read balances", balancesLabel) { crypto in
-            self.balances = try await crypto.balances()
+        run("Read balances", balancesLabel) { crypto, _, at in
+            let rows = try await crypto.balances()
+            guard self.isLive(at) else { return }
+            self.balances = rows
             diag.sdk("crypto: \(self.balances.count) balances: \(self.balances.map(\.symbol).joined(separator: ", "))")
             self.balancesLabel.text = self.balances.isEmpty
                 ? "no balances"
@@ -201,6 +234,10 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         let token = (tokenField.text ?? "").trimmingCharacters(in: .whitespaces)
         let to = recipientField.text ?? ""
         let typed = (amountField.text ?? "").trimmingCharacters(in: .whitespaces)
+        // A refused or incomplete ask leaves nothing to send: the last quote was for other terms. Resume still finds
+        // it among the held quotes.
+        current = nil
+        syncButtons()
         // A decimal comma reads as a dot: the SDK takes only `0.02`.
         let text = TradeGuards.typedAmount(typed)
         if text != typed { diag.app("crypto: amount \"\(typed)\" read as \(text)") }
@@ -213,13 +250,15 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         }
         let network = self.network
         let provider = Self.providers[providerControl.selectedSegmentIndex]
-        current = nil
-        run("Get quote", quoteLabel) { crypto in
+        // The quote belongs to the config of the ask, read now: the answer can come after a change.
+        let scope = configScope()
+        run("Get quote", quoteLabel) { crypto, _, at in
             diag.sdk("crypto: quote ask \(network) \(token) amount \(text) to \(ConfigValueLog.shown("to", to)) provider \(provider?.rawValue ?? "any")")
             let quote = try await crypto.quoteSend(to: to, network: network, token: token, amount: text, provider: provider)
+            guard self.isLive(at) else { return }
             self.held[quote.sendId] = HeldSend(quote: quote)
             self.current = quote
-            self.currentScope = self.configScope()
+            self.currentScope = scope
             self.quoteLabel.text = self.describe(quote)
             self.quoteLabel.textColor = Theme.textDim
             diag.sdk("crypto: quote \(TradeGuards.shortId(quote.sendId)) rail \(quote.rail.rawValue) amount \(quote.amount) "
@@ -234,17 +273,19 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         guard canSign({ fail(sendLabel, $0) }) else { return }
         current = nil
         resetSteps()
-        run("Send", sendLabel) { crypto in
-            try await self.capWhatLeaves(quote, crypto)
-            let result = try await crypto.send(quote, onStep: self.stepHandler())
+        run("Send", sendLabel) { crypto, environment, at in
+            try await self.capWhatLeaves(quote, crypto, environment, at)
+            let result = try await crypto.send(quote, onStep: self.stepHandler(at: at))
+            guard self.isLive(at) else { return }
             self.finished(result)
         }
     }
 
     @objc private func checkDeliveryTapped() {
         guard let result = lastResult, Self.showsCheckDelivery(result) else { return }
-        run("Check delivery", deliveryLabel) { crypto in
+        run("Check delivery", deliveryLabel) { crypto, _, at in
             let status = try await crypto.sendStatus(result)
+            guard self.isLive(at) else { return }
             var lines = ["delivery \(status.state.rawValue)"]
             if let hash = status.destinationTxHash { lines.append("destination tx \(hash)") }
             if let vendor = status.vendorState { lines.append("vendor \(vendor)") }
@@ -258,10 +299,13 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         }
     }
 
-    // SECURITY: the cap on what leaves, the fee included, from a balances read made now.
-    private func capWhatLeaves(_ quote: WirexSendQuote, _ crypto: WirexCrypto) async throws {
-        balances = try await crypto.balances()
-        if let refusal = TradeGuards.sendRefusal(environment: LiveConfig.shared.environment, quote: quote, balances: balances) {
+    // SECURITY: the cap on what leaves, the fee included, from a balances read made now, in the environment the
+    // instance was built for. A Config change during the read stops the call before it sends.
+    private func capWhatLeaves(_ quote: WirexSendQuote, _ crypto: WirexCrypto, _ environment: String, _ at: Int) async throws {
+        let rows = try await crypto.balances()
+        guard isLive(at) else { throw Refusal(description: "the Config changed while the balances were read: nothing was sent") }
+        balances = rows
+        if let refusal = TradeGuards.sendRefusal(environment: environment, quote: quote, balances: rows) {
             throw Refusal(description: refusal)
         }
     }
@@ -293,8 +337,10 @@ final class CryptoViewController: UIViewController, PanelBuilding {
     // MARK: - Pending
 
     @objc private func loadPending() {
-        run("Load pending", pendingLabel) { crypto in
-            self.pending = try await crypto.pendingSends()
+        run("Load pending", pendingLabel) { crypto, _, at in
+            let rows = try await crypto.pendingSends()
+            guard self.isLive(at) else { return }
+            self.pending = rows
             self.pendingLabel.text = self.pending.isEmpty ? "no pending sends" : "\(self.pending.count) pending"
             self.pendingLabel.textColor = Theme.textDim
             self.renderPending()
@@ -337,9 +383,10 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         else { return fail(pendingLabel, "no quote held for this send") }
         guard canSign({ fail(pendingLabel, $0) }) else { return }
         resetSteps()
-        run("Resume", pendingLabel) { crypto in
-            try await self.capWhatLeaves(quote, crypto)
-            let result = try await crypto.resumeSend(sendId: quote.sendId, quote: quote, onStep: self.stepHandler())
+        run("Resume", pendingLabel) { crypto, environment, at in
+            try await self.capWhatLeaves(quote, crypto, environment, at)
+            let result = try await crypto.resumeSend(sendId: quote.sendId, quote: quote, onStep: self.stepHandler(at: at))
+            guard self.isLive(at) else { return }
             self.pendingLabel.text = "resumed \(result.sendId)"
             self.pendingLabel.textColor = Theme.textDim
             self.finished(result)
@@ -350,8 +397,10 @@ final class CryptoViewController: UIViewController, PanelBuilding {
 
     @objc private func getDepositAddress() {
         let family = Self.families[familyControl.selectedSegmentIndex]
-        run("Get deposit address", depositLabel) { crypto in
+        run("Get deposit address", depositLabel) { crypto, _, at in
             let deposit = try await crypto.depositAddress(family: family)
+            // SECURITY: an address read for the old identity is never shown under the new one.
+            guard self.isLive(at) else { return }
             diag.sdk("crypto: deposit \(deposit.family) with \(deposit.networks.count) networks")
             var lines = ["family \(deposit.family)", "address \(deposit.address)"]
             for network in deposit.networks {
@@ -374,11 +423,15 @@ final class CryptoViewController: UIViewController, PanelBuilding {
         syncButtons()
     }
 
-    /// `onStep` arrives off the main thread; each event updates its step's row in place.
-    private func stepHandler() -> WirexCrypto.StepHandler {
+    /// `onStep` arrives off the main thread; each event updates its step's row in place. Steps of a call from before
+    /// a Config change go to the log only.
+    private func stepHandler(at: Int) -> WirexCrypto.StepHandler {
         { [weak self] event in
             diag.sdk("crypto: \(event.step.rawValue) \(event.state.rawValue)\(event.reason.map { " \($0)" } ?? "")")
-            DispatchQueue.main.async { self?.show(event) }
+            DispatchQueue.main.async {
+                guard let self, self.isLive(at) else { return }
+                self.show(event)
+            }
         }
     }
 
@@ -401,28 +454,34 @@ final class CryptoViewController: UIViewController, PanelBuilding {
     // MARK: - Running a member
 
     /// Gets the session's crypto, runs `body` on the main actor with every action disabled, and shows a
-    /// failure in `label` as the error line every platform shares.
-    private func run(_ name: String, _ label: UILabel, _ body: @escaping @MainActor (WirexCrypto) async throws -> Void) {
+    /// failure in `label` as the error line every platform shares. `body` gets the environment the instance was
+    /// built for, which the caps read, and the call's start, `at`: once `isLive(at)` is false a Config change came,
+    /// and the call's result, steps and failure go to the log only. The screen stays busy until the call ends.
+    private func run(_ name: String, _ label: UILabel, _ body: @escaping @MainActor (WirexCrypto, String, Int) async throws -> Void) {
         diag.tap(name)
         view.endEditing(true)
         guard !busy else { return }
         let crypto: WirexCrypto
+        let environment: String
         do {
             crypto = try TradeSession.shared.crypto()
+            environment = try TradeIdentity.current().environment
         } catch {
             return fail(label, TradeErrorText.line(error))
         }
+        let at = epoch
         busy = true
         syncButtons()
         label.text = "\(name)…"
         label.textColor = Theme.textDim
         Task { @MainActor in
             do {
-                try await body(crypto)
+                try await body(crypto, environment, at)
+                if !self.isLive(at) { diag.app("crypto: \(name) ended after a Config change, not shown") }
             } catch {
                 let line = TradeErrorText.line(error)
                 diag.err("crypto: \(name) failed: \(line)")
-                self.fail(label, line)
+                if self.isLive(at) { self.fail(label, line) }
             }
             self.busy = false
             self.syncButtons()

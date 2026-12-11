@@ -199,9 +199,7 @@ final class WalletViewController: UIViewController {
             return
         }
 
-        checkout?.destroy()
-        checkout?.removeFromSuperview()
-
+        // The new auth is checked before the mounted checkout goes: a refused one leaves that checkout working.
         let auth: WirexWalletCheckoutAuth?
         do {
             auth = try currentAuth()
@@ -210,6 +208,10 @@ final class WalletViewController: UIViewController {
             return
         }
         let quote = currentQuote()
+
+        self.checkout?.destroy()
+        self.checkout?.removeFromSuperview()
+        self.checkout = nil
         let checkout = WirexWalletCheckoutView(
             config: config,
             quote: quote,

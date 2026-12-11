@@ -42,8 +42,11 @@ final class TradeViewController: UIViewController, PanelBuilding {
     private var loadOrdersButton: UIButton?
     private var resumeButtons: [UIButton] = []
 
-    /// The last quote, kept for `Resume` of the same order after an `Execute` that could not carry on.
+    /// The last quote: the one Execute runs.
     private var quote: WirexTradeQuote?
+    /// Every quote this run made, in memory only, so Resume finds the quote of its own order: its transfer fee, and
+    /// the terms the SDK carries the order on with.
+    private var madeQuotes: [WirexTradeQuote] = []
     /// Where the quote was made. A config change since then means a new quote.
     private var quoteScope = ""
     /// False once the quote ran, or when the cap refused it.
@@ -55,8 +58,11 @@ final class TradeViewController: UIViewController, PanelBuilding {
     /// The open orders' own state: they read while another call runs, one read at a time.
     private let ordersRefresh = OpenOrdersRefresh()
     private var ordersTimer: Timer?
-    /// Moves on each config change, so a read that started before it shows nothing.
-    private var ordersEpoch = 0
+    /// Moves when the identity, chain, environment, company or host changes, so a call or a read that started
+    /// before shows nothing.
+    private var epoch = 0
+    /// What the shown results belong to: see `resultsScope()`.
+    private var shownScope = ""
     /// Execute or Resume runs: the list reads on its timer even before it shows the order.
     private var trading = false
 
@@ -66,6 +72,7 @@ final class TradeViewController: UIViewController, PanelBuilding {
         view.backgroundColor = Theme.bg
         buildLayout()
         refreshSigner()
+        shownScope = resultsScope()
         NotificationCenter.default.addObserver(
             self, selector: #selector(credentialsChanged), name: LiveConfig.credentialsDidChange, object: nil,
         )
@@ -96,15 +103,43 @@ final class TradeViewController: UIViewController, PanelBuilding {
         if ordersRefresh.isDue(tradeRunning: trading) { readOrders() }
     }
 
-    /// The old config's orders go: the list reads again when the screen is next on top.
+    /// A new identity, chain, environment, company or host: everything shown for the old one goes, and a call that
+    /// started before shows nothing. The list reads again when the screen is next on top. Any other Config edit only
+    /// refreshes the signer line.
     @objc private func credentialsChanged() {
         refreshSigner()
+        let scope = resultsScope()
+        guard scope != shownScope else { return }
+        shownScope = scope
+        epoch += 1
         ordersRefresh.reset()
-        ordersEpoch += 1
         openOrders = []
         ordersReadLabel.text = nil
         renderOpenOrders()
+        accountLabel.text = "—"
+        accountLabel.textColor = Theme.textDim
+        holdingsChart.clear()
+        prices = nil
+        catalogItems = []
+        marketLabel.text = nil
+        catalogLabel.text = "—"
+        catalogLabel.textColor = Theme.textDim
+        priceChart.clear()
+        renderCatalog()
+        quote = nil
+        quoteScope = ""
+        quoteExecutable = false
+        madeQuotes = []
+        quoteLabel.text = "—"
+        quoteLabel.textColor = Theme.textDim
+        resetSteps()
+        ordersLabel.text = "—"
+        ordersLabel.textColor = Theme.textDim
+        syncButtons()
     }
+
+    /// True while the call that started at `at` is still the screen's own: no Config change since.
+    private func isLive(_ at: Int) -> Bool { at == epoch }
 
     // MARK: - Layout
 
@@ -231,20 +266,22 @@ final class TradeViewController: UIViewController, PanelBuilding {
     // MARK: - Account and catalog
 
     @objc private func readAccount() {
-        run("Read account", accountLabel) { trade in
+        run("Read account", accountLabel) { trade, at in
             let account = try await trade.account()
-            self.show(account)
             let cash = account.cash.map { Self.amount($0.units, $0.decimals) } ?? "none"
             diag.sdk("trade: account chain \(account.chainId), set up \(account.isSetUp ? "yes" : "no"), "
                 + "\(account.holdings.count) holdings, cash \(cash)")
+            guard self.isLive(at) else { return }
+            self.show(account)
         }
     }
 
     @objc private func setUpAccount() {
         guard canSign({ fail(accountLabel, $0) }) else { return }
         resetSteps()
-        run("Set up account", accountLabel) { trade in
-            let account = try await trade.setUpAccount(onStep: self.stepHandler())
+        run("Set up account", accountLabel) { trade, at in
+            let account = try await trade.setUpAccount(onStep: self.stepHandler(at: at))
+            guard self.isLive(at) else { return }
             self.show(account)
         }
     }
@@ -269,13 +306,21 @@ final class TradeViewController: UIViewController, PanelBuilding {
     }
 
     @objc private func loadCatalog() {
-        run("Load catalog", catalogLabel) { trade in
+        run("Load catalog", catalogLabel) { trade, at in
             let items = try await trade.catalog()
+            guard self.isLive(at) else { return }
             self.prices = nil
             self.marketLabel.text = nil
-            // Prices are not part of the SDK: a failed read leaves the catalog as it is, and says which read failed.
-            let request = try await MarketData.request(chainId: try TradeIdentity.current().chainId)
-            let found = await MarketData.loadPrices(request, items: items.map { ($0.symbol, $0.market.rawValue) })
+            // Prices are not part of the SDK: a failed read, or no request to read with, leaves the catalog as it is,
+            // and says which read failed.
+            let found: MarketData.CatalogPrices
+            do {
+                let request = try await MarketData.request(chainId: try TradeIdentity.current().chainId)
+                found = await MarketData.loadPrices(request, items: items.map { ($0.symbol, $0.market.rawValue) })
+            } catch {
+                found = MarketData.CatalogPrices(prices: [:], problems: [TradeErrorText.line(error)])
+            }
+            guard self.isLive(at) else { return }
             self.prices = found.prices
             let priced = found.prices.values.filter { $0.price != nil }.count
             if found.problems.isEmpty {
@@ -355,6 +400,8 @@ final class TradeViewController: UIViewController, PanelBuilding {
     }
 
     private func fillQuote(_ item: WirexTradeCatalogItem, row: UIView) {
+        // While a call runs the rows wait: a chart call would move the chart under another row before that call ends.
+        guard !busy else { return }
         diag.tap("catalog \(item.symbol)")
         marketControl.selectedSegmentIndex = item.market == .stock ? 0 : 1
         symbolField.text = item.symbol
@@ -369,13 +416,13 @@ final class TradeViewController: UIViewController, PanelBuilding {
             return
         }
         priceChart.show(line: "loading the chart…")
-        run("Chart \(item.symbol)", chartRunLabel) { _ in
+        run("Chart \(item.symbol)", chartRunLabel) { _, at in
             do {
                 let request = try await MarketData.request(chainId: try TradeIdentity.current().chainId)
                 let points = try await MarketData.loadHistory(request, id: id, scale: price.scale)
-                self.priceChart.show(symbol: item.symbol, points: points)
+                if self.isLive(at) { self.priceChart.show(symbol: item.symbol, points: points) }
             } catch {
-                self.priceChart.show(line: "chart: \(TradeErrorText.line(error))")
+                if self.isLive(at) { self.priceChart.show(line: "chart: \(TradeErrorText.line(error))") }
             }
         }
     }
@@ -387,6 +434,10 @@ final class TradeViewController: UIViewController, PanelBuilding {
         let side: WirexTradeSide = sideControl.selectedSegmentIndex == 0 ? .buy : .sell
         let symbol = (symbolField.text ?? "").trimmingCharacters(in: .whitespaces)
         let typed = (amountField.text ?? "").trimmingCharacters(in: .whitespaces)
+        // A refused or incomplete ask leaves nothing to execute: the last quote was for other terms. Resume still
+        // finds it among the quotes this run made.
+        quoteExecutable = false
+        syncButtons()
         // A decimal comma reads as a dot: the SDK takes only `0.02`.
         let text = TradeGuards.typedAmount(typed)
         if text != typed { diag.app("trade: amount \"\(typed)\" read as \(text)") }
@@ -397,15 +448,18 @@ final class TradeViewController: UIViewController, PanelBuilding {
         if side == .buy, let refusal = TradeGuards.refusal(environment: environment, usd: amount) {
             return fail(quoteLabel, refusal)
         }
-        quoteExecutable = false
-        run("Get quote", quoteLabel) { trade in
+        // The quote belongs to the config of the ask, read now: the answer can come after a change.
+        let scope = configScope()
+        run("Get quote", quoteLabel) { trade, at in
             diag.sdk("trade: quote ask \(market.rawValue) \(side.rawValue) \(symbol) amount \(text)")
             let quote = try await trade.quote(market: market, side: side, symbol: symbol, amount: text)
             diag.sdk("trade: quote order \(TradeGuards.shortId(quote.orderId)) in \(quote.amountIn)/\(quote.tokenInDecimals) "
                 + "out \(quote.estimatedAmountOut) min \(quote.minimumAmountOut)/\(quote.tokenOutDecimals) fee \(quote.feeAmount) "
                 + "transfer \(quote.transferFee ?? "-") \(quote.executionMethod) until \(quote.validUntil)")
+            guard self.isLive(at) else { return }
             self.quote = quote
-            self.quoteScope = self.configScope()
+            self.madeQuotes = self.madeQuotes.filter { $0.orderId != quote.orderId } + [quote]
+            self.quoteScope = scope
             // SECURITY: the quote's own worth meets the cap; a refused quote cannot be executed.
             let refusal = TradeGuards.refusal(environment: environment, quote: quote)
             self.quoteExecutable = refusal == nil
@@ -426,10 +480,11 @@ final class TradeViewController: UIViewController, PanelBuilding {
         }
         quoteExecutable = false
         resetSteps()
-        run("Execute", tradeLabel) { trade in
+        run("Execute", tradeLabel) { trade, at in
             self.trading = true
             defer { self.tradeEnded() }
-            let order = try await trade.execute(quote, onStep: self.stepHandler())
+            let order = try await trade.execute(quote, onStep: self.stepHandler(at: at))
+            guard self.isLive(at) else { return }
             self.tradeLabel.text = "ended"
             self.show(order)
         }
@@ -461,13 +516,13 @@ final class TradeViewController: UIViewController, PanelBuilding {
             return
         }
         guard ordersRefresh.begin() else { return }
-        let epoch = ordersEpoch
+        let at = epoch
         syncButtons()
         Task { @MainActor in
             var listed: Int?
             do {
                 let open = try await trade.openOrders()
-                if epoch == self.ordersEpoch {
+                if at == self.epoch {
                     listed = open.count
                     let line = "trade: \(open.count) open orders" + open.map {
                         "; \(TradeGuards.shortId($0.orderId)) \($0.side.rawValue) \($0.status) next \($0.nextStep?.rawValue ?? "-")"
@@ -482,7 +537,7 @@ final class TradeViewController: UIViewController, PanelBuilding {
                 if let logged = self.ordersRefresh.logLine("trade: open orders failed: \(reason)", force: manual) {
                     diag.err(logged)
                 }
-                if epoch == self.ordersEpoch {
+                if at == self.epoch {
                     self.showOrdersRead("\(reason) · \(OpenOrdersRefresh.clock(Date()))", failed: true)
                 }
             }
@@ -518,16 +573,20 @@ final class TradeViewController: UIViewController, PanelBuilding {
         guard openOrders.indices.contains(sender.tag) else { return }
         let order = openOrders[sender.tag]
         guard canSign({ fail(ordersLabel, $0) }) else { return }
-        // SECURITY: an open order's terms meet the cap before it is carried on.
-        if let refusal = TradeGuards.refusal(environment: LiveConfig.shared.environment, order: order) {
+        let paired = Self.resumeQuote(madeQuotes, for: order.orderId)
+        // SECURITY: the cap of Execute, with the transfer fee of the quote that made the order (see resumeRefusal).
+        let chainId = (try? TradeIdentity.current())?.chainId ?? ""
+        if let refusal = TradeGuards.resumeRefusal(
+            environment: LiveConfig.shared.environment, order: order, heldQuote: paired, chainId: chainId
+        ) {
             return fail(ordersLabel, refusal)
         }
-        let paired = Self.resumeQuote(quote, for: order.orderId)
         resetSteps()
-        run("Resume", ordersLabel) { trade in
+        run("Resume", ordersLabel) { trade, at in
             self.trading = true
             defer { self.tradeEnded() }
-            let ended = try await trade.resume(orderId: order.orderId, quote: paired, onStep: self.stepHandler())
+            let ended = try await trade.resume(orderId: order.orderId, quote: paired, onStep: self.stepHandler(at: at))
+            guard self.isLive(at) else { return }
             self.ordersLabel.text = "resumed \(ended.orderId): \(ended.status)"
             self.ordersLabel.textColor = Theme.textDim
             self.tradeLabel.text = "ended"
@@ -535,9 +594,9 @@ final class TradeViewController: UIViewController, PanelBuilding {
         }
     }
 
-    /// The held quote goes with `resume` only when it made that same order.
-    static func resumeQuote(_ quote: WirexTradeQuote?, for orderId: String) -> WirexTradeQuote? {
-        quote?.orderId == orderId ? quote : nil
+    /// The quote that goes with `resume`: the one this run made for that same order, or none.
+    static func resumeQuote(_ quotes: [WirexTradeQuote], for orderId: String) -> WirexTradeQuote? {
+        quotes.last { $0.orderId == orderId }
     }
 
     // MARK: - Steps
@@ -551,13 +610,14 @@ final class TradeViewController: UIViewController, PanelBuilding {
     }
 
     /// `onStep` arrives off the main thread; each event updates its step's row in place. A step of an order moves
-    /// the order on, so the open orders read again.
-    private func stepHandler() -> WirexTrade.StepHandler {
+    /// the order on, so the open orders read again. Steps of a call from before a Config change go to the log only.
+    private func stepHandler(at: Int) -> WirexTrade.StepHandler {
         { [weak self] event in
             diag.sdk("trade: \(event.step.rawValue) \(event.state.rawValue)\(event.status.map { " \($0)" } ?? "")\(event.reason.map { " \($0)" } ?? "")")
             DispatchQueue.main.async {
-                self?.show(event)
-                if event.orderId != nil { self?.readOrders() }
+                guard let self, self.isLive(at) else { return }
+                self.show(event)
+                if event.orderId != nil { self.readOrders() }
             }
         }
     }
@@ -600,8 +660,10 @@ final class TradeViewController: UIViewController, PanelBuilding {
     // MARK: - Running a member
 
     /// Gets the session's trade, runs `body` on the main actor with every action disabled, and shows a
-    /// failure in `label` as the error line every platform shares.
-    private func run(_ name: String, _ label: UILabel, _ body: @escaping @MainActor (WirexTrade) async throws -> Void) {
+    /// failure in `label` as the error line every platform shares. `body` gets the call's start, `at`: once
+    /// `isLive(at)` is false a Config change came, and the call's result, steps and failure go to the log only. The
+    /// screen stays busy until the call ends.
+    private func run(_ name: String, _ label: UILabel, _ body: @escaping @MainActor (WirexTrade, Int) async throws -> Void) {
         diag.tap(name)
         view.endEditing(true)
         guard !busy else { return }
@@ -611,17 +673,19 @@ final class TradeViewController: UIViewController, PanelBuilding {
         } catch {
             return fail(label, TradeErrorText.line(error))
         }
+        let at = epoch
         busy = true
         syncButtons()
         label.text = "\(name)…"
         label.textColor = Theme.textDim
         Task { @MainActor in
             do {
-                try await body(trade)
+                try await body(trade, at)
+                if !self.isLive(at) { diag.app("trade: \(name) ended after a Config change, not shown") }
             } catch {
                 let line = TradeErrorText.line(error)
                 diag.err("trade: \(name) failed: \(line)")
-                self.fail(label, line)
+                if self.isLive(at) { self.fail(label, line) }
             }
             self.busy = false
             self.syncButtons()
@@ -642,6 +706,8 @@ final class TradeViewController: UIViewController, PanelBuilding {
             button.isEnabled = enabled
             button.alpha = enabled ? 1 : 0.4
         }
+        // The catalog rows wait while a call runs, as the buttons do.
+        for row in catalogRows.arrangedSubviews { (row as? UIControl)?.isEnabled = !busy }
     }
 
     // MARK: - Formatting

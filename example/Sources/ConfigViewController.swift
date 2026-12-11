@@ -381,8 +381,9 @@ final class ConfigViewController: UIViewController {
 
     @objc private func resetAll() {
         diag.tap("Reset all")
-        LiveConfig.shared.resetCredentials()
+        // The field being edited commits first: ending the edit after the reset would write its old text back.
         view.endEditing(true)
+        LiveConfig.shared.resetCredentials()
         syncFields()
     }
 

@@ -120,9 +120,41 @@ final class TradeTabTests: XCTestCase {
 
     func testResumeTakesTheQuoteOnlyForItsOwnOrder() {
         let held = quote(side: .buy, amountIn: "1000000")
-        XCTAssertEqual(TradeViewController.resumeQuote(held, for: held.orderId), held)
-        XCTAssertNil(TradeViewController.resumeQuote(held, for: "another-order"))
-        XCTAssertNil(TradeViewController.resumeQuote(nil, for: held.orderId))
+        XCTAssertEqual(TradeViewController.resumeQuote([held], for: held.orderId), held)
+        XCTAssertNil(TradeViewController.resumeQuote([held], for: "another-order"))
+        XCTAssertNil(TradeViewController.resumeQuote([], for: held.orderId))
+    }
+
+    func testResumeChecksTheHeldQuoteWithItsTransferFee() {
+        // 9.99 USDC and a 0.02 transfer fee: over the cap, though the open order's own terms are not.
+        let held = quote(side: .buy, amountIn: "9990000", transferFee: "20000")
+        XCTAssertNotNil(TradeGuards.refusal(environment: "production", quote: held))
+        let under = quote(side: .buy, amountIn: "9000000", transferFee: "20000")
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: under))
+    }
+
+    func testResumeRefusesAnArcBuyBeforeItsFundingWithNoQuote() {
+        let arc = "5042002"
+        let refused = TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: arc)
+        XCTAssertEqual(refused, TradeGuards.feeUnknown)
+        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: "8453"))
+        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .awaitOrder, chainId: arc))
+        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: false, nextStep: .submit, chainId: arc))
+        XCTAssertNil(TradeGuards.resumeRefusal(environment: "test", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: arc))
+        XCTAssertEqual(
+            TradeGuards.resumeRefusal(environment: "production", orderRefusal: "over", isBuy: true, nextStep: .awaitOrder, chainId: arc),
+            "over"
+        )
+    }
+
+    func testTheLogShowsNoSecretOrPersonalData() {
+        XCTAssertEqual(ConfigValueLog.shown("checkoutToken", "fake-short-token"), "<16 chars>")
+        XCTAssertEqual(ConfigValueLog.shown("email", "user@example.com"), "<16 chars>")
+        XCTAssertEqual(ConfigValueLog.shown("cardholderName", "Test Holder"), "<11 chars>")
+        let url = ConfigValueLog.shown("threeDsUrl", "https://3ds.example.invalid/challenge/abc?session=fake-session#frag")
+        XCTAssertTrue(url.hasPrefix("https://3ds.example.invalid"), url)
+        XCTAssertFalse(url.contains("fake-session"), url)
+        XCTAssertFalse(url.contains("challenge"), url)
     }
 
     // MARK: - A pasted bearer
