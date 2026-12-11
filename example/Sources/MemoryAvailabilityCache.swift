@@ -1,7 +1,7 @@
 import Foundation
 import WirexMobileSDK
 
-/// An in-memory implementation of the SDK's storage adapter, so the Availability tab can show every
+/// An in-memory implementation of the SDK's storage adapter, so the Availability screen can show every
 /// read and write the SDK performs — one key, a value of exactly two booleans — and clear it on a
 /// button. A real host backs this with UserDefaults or MMKV; the adapter shape is Web Storage's, so
 /// the same store the web SDK uses works here.

@@ -5,8 +5,8 @@ import WirexMobileSDK
 
 /// Everything the example needs at runtime that a rebuild would otherwise be required to change.
 ///
-/// Seeded from launch arguments, then overridden from JSON pasted into the app. **Merge, not
-/// replace**: a key absent from the pasted document keeps its previous value, so when one credential
+/// Filled on the Config screen and from a seed link. **Merge, not replace**: a key absent from a
+/// pasted document keeps its previous value, so when one credential
 /// expires you paste a document containing only that one. That is the whole reason this exists —
 /// `action_token` lives 300 seconds, and rebuilding for each is not a workflow.
 ///
@@ -32,9 +32,9 @@ final class LiveConfig {
 
 
     private init() {
-        // Credentials and identity are entered in the app (the "credentials" box), never passed on
-        // the command line — a bearer in a process's argument vector is visible in `ps` and in crash
-        // logs. The map starts empty; paste to fill it.
+        // Credentials and identity are entered in the app (the Config screen), never passed on the
+        // command line — a bearer in a process's argument vector is visible in `ps` and in crash logs.
+        // The map starts empty.
         credentials = [:]
     }
 
@@ -50,11 +50,13 @@ final class LiveConfig {
 
         let known = [
             "environment", "bearer", "email", "wallet", "cardId", "chainId", "actionToken", "cardholderName", "baasApiUrl",
+            // The Trade screen: the company the login names, and the test user's key, memory only.
+            "companyId", "ownerKey",
             // Screen-capture protection. Only "true" disables it; unset / anything else keeps it ON — the
-            // secure default. Set it from the Config tab or a seed link to let QA capture the surfaces.
+            // secure default. Set it from the Config screen or a seed link to capture the surfaces in a test.
             "disableScreenProtection",
-            // Per-surface inputs a seed link may carry, so a QA device needs no typing at all: the 3DS
-            // tab's orchestrator URL and the Wallet tab's checkout token / estimation id / provider.
+            // Per-surface inputs a seed link may carry, so a test device needs no typing at all: the 3DS
+            // screen's orchestrator URL and the Wallet screen's checkout token / estimation id / provider.
             "threeDsUrl", "checkoutToken", "estimationId", "walletProvider",
         ]
         var applied: [String] = []
@@ -99,21 +101,25 @@ final class LiveConfig {
         DispatchQueue.main.async { NotificationCenter.default.post(name: Self.credentialsDidChange, object: nil) }
     }
 
-    /// Writes a single key — the per-field Config tab's edit. An EMPTY value CLEARS the key, matching
+    /// Writes a single key — the per-field Config screen's edit. An EMPTY value CLEARS the key, matching
     /// `applyCredentials`. `notify` is false while a field is mid-edit (every keystroke) and true when
     /// it ends, so a screen rebuilds once on blur rather than on every character.
+    ///
+    /// The value is stored without the spaces and line breaks around it: a pasted token often brings a
+    /// trailing newline, and the SDK then refuses the token ("Failed to parse token").
     func setCredential(_ key: String, _ value: String, notify: Bool = true) {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let changed: Bool = lock.wirexWithLock {
             let before = credentials[key] ?? ""
             if value.isEmpty { credentials.removeValue(forKey: key) } else { credentials[key] = value }
             return before != value
         }
         // Key and length only — never the value.
-        if changed { diag.config(value.isEmpty ? "cleared \(key)" : "set \(key) (\(value.count) chars)") }
+        if changed { diag.config(value.isEmpty ? "cleared \(key)" : "set \(key) = \(ConfigValueLog.shown(key, value))") }
         if notify { announceCredentialsChange() }
     }
 
-    /// The SDK environment NAME the Config tab selected, defaulting to `test`. A name, never a URL —
+    /// The SDK environment NAME the Config screen selected, defaulting to `test`. A name, never a URL —
     /// the SDK resolves it to the hosts it ships with.
     var environment: String {
         let value = credential("environment")
@@ -124,16 +130,17 @@ final class LiveConfig {
     var isTestMode: Bool { environment != "production" }
 
     /// Whether to pass `dangerouslyDisableScreenProtection: true` to the SDK. Default false (protection
-    /// ON); `disableScreenProtection=true` lets QA capture the surfaces (the Simulator renders the secure
+    /// ON); `disableScreenProtection=true` lets a test capture the surfaces (the Simulator renders the secure
     /// layer blank). Never ship it on.
     var isScreenProtectionDisabled: Bool { credential("disableScreenProtection") == "true" }
 
     // MARK: - Seed link
 
     /// Applies a `wirexqa://seed?d=<base64url(JSON)>` link — the deep link the example registers — from
-    /// the launch URL or from text pasted into the Config tab. Returns how many values were set, or nil
+    /// the launch URL or from text pasted into the Config screen. Returns how many values were set, or nil
     /// when it is not a seed link (other scheme or host, no `d`, undecodable). Any key is applied, the
-    /// bearer and action token included; the RN example names identity `userWallet` / `userEmail`,
+    /// bearer and action token included, except a launch-environment key; a link with `ownerKey` is
+    /// refused whole. The RN example names identity `userWallet` / `userEmail`,
     /// which map to this example's `wallet` / `email`. A real integration mints these from its own auth
     /// and the user's wallet; this only saves typing on a test device.
     /// How a seed link was handled: the keys it set, or why it was refused.
@@ -190,6 +197,8 @@ final class LiveConfig {
             // SECURITY: never the parser's message — it can quote the payload, bearer included.
             return .rejected("JSON parse failed: the link looks cut short (\(url.absoluteString.count) chars, \(data.count) decoded) — copy the whole link again")
         }
+        // SECURITY: a link travels in chats and QR codes, and a key never expires the way a bearer does.
+        guard obj["ownerKey"] == nil else { return .rejected("a seed link never carries ownerKey") }
         let aliases = ["userWallet": "wallet", "userEmail": "email"]
         var applied: [String] = []
         for (rawKey, value) in obj.sorted(by: { $0.key < $1.key }) {
@@ -211,7 +220,7 @@ final class LiveConfig {
 
     /// Clears every credential / identity value back to empty (environment falls back to `test`).
     func resetCredentials() {
-        lock.wirexWithLock { credentials.removeAll() }
+        lock.wirexWithLock { credentials = [:] }
         diag.config("reset all")
         announceCredentialsChange()
     }
@@ -220,9 +229,14 @@ final class LiveConfig {
     /// an expired `action_token` and a missing one fail identically at the API, and knowing which is
     /// the difference between pasting a new token and hunting a bug.
     func credentialsStatus() -> String {
-        ["bearer", "actionToken", "cardId", "cardholderName", "email", "wallet"].map { key in
+        ["bearer", "actionToken", "cardId", "cardholderName", "email", "wallet", "companyId", "ownerKey"].map { key in
             let value = credential(key)
             guard !value.isEmpty else { return "\(key): —" }
+            // SECURITY: a key shows as the address it signs for, never its length or a digest.
+            if key == "ownerKey" {
+                let signer = try? TestOnlySigner(hexKey: value)
+                return "ownerKey: " + (signer.map { "set · signs as \($0.address)" } ?? "set · not a valid key")
+            }
             // Length and a short digest, so a value mangled in transit is VISIBLE rather than
             // inferred. iOS text substitution can rewrite a `-` inside a JWT into an en dash; the
             // result still parses as JSON and still looks like a token, and the only symptom is a
@@ -309,7 +323,7 @@ final class LiveConfig {
     /// Whether the SELECTION resolves to dark right now, for a host deciding which document to send.
     /// Whether the DEVICE is dark. Nothing else decides.
     ///
-    /// The example used to carry its own `light | dark | system` selection, and the Appearance tab
+    /// The example used to carry its own `light | dark | system` selection, and the Appearance screen
     /// had three buttons for it. That put a theme vocabulary on screen the SDK does not have: it
     /// resolves no theme and holds no palette — it draws the one complete document it is handed. A
     /// control the SDK cannot honour teaches a partner the wrong contract, so the OS decides and the
@@ -339,5 +353,58 @@ final class LiveConfig {
               let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let exp = claims["exp"] as? Double else { return nil }
         return Date(timeIntervalSince1970: exp)
+    }
+}
+
+/// What a Config value looks like in the log. A key shows its form only, a bearer its claims, any other value
+/// itself with addresses and long tokens cut; spaces around a value are flagged, since they break a paste.
+enum ConfigValueLog {
+    static func shown(_ key: String, _ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spaces = trimmed == value ? "" : " (spaces around the value)"
+        let lower = key.lowercased()
+        if lower.contains("ownerkey") || lower.contains("privatekey") {
+            let hex = trimmed.range(of: "^(0x)?[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+            return "<\(value.count) chars, \(hex ? "64 hex" : "NOT 64 hex")\(trimmed.hasPrefix("0x") ? ", 0x" : "")>\(spaces)"
+        }
+        if lower.contains("bearer") || lower.contains("actiontoken") {
+            let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+            if parts.count == 3 {
+                var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while payload.count % 4 != 0 { payload += "=" }
+                if let data = Data(base64Encoded: payload),
+                   let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let exp = (claims["exp"] as? NSNumber).map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: $0.doubleValue)) } ?? "?"
+                    return "<jwt \(value.count) chars iss=\(claims["iss"] ?? "?") company=\(claims["company_id"] ?? "-") "
+                        + "chain=\(claims["chain_id"] ?? "-") exp=\(exp)>\(spaces)"
+                }
+            }
+            return "<\(value.count) chars, not a JWT>\(spaces)"
+        }
+        // A checkout token is a secret whatever its shape: its length only.
+        if lower.contains("checkouttoken") { return "<\(value.count) chars>\(spaces)" }
+        // The 3DS URL carries the backend's session in its query: its origin only, as the 3DS screen logs it.
+        if lower.contains("threedsurl") {
+            let url = URLComponents(string: trimmed)
+            let origin = url.flatMap { parts in parts.scheme.flatMap { scheme in parts.host.map { "\(scheme)://\($0)" } } }
+            return "\(origin ?? "<not a url>") (\(value.count) chars)\(spaces)"
+        }
+        // Personal data: its length only.
+        if lower.contains("email") || lower.contains("cardholder") { return "<\(value.count) chars>\(spaces)" }
+        var shown = trimmed
+        for (pattern, keep) in [("0x[0-9a-fA-F]{40}", true), ("[A-Za-z0-9+/_=-]{48,}", false)] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let source = shown as NSString
+            var out = ""
+            var at = 0
+            for match in regex.matches(in: shown, range: NSRange(location: 0, length: source.length)) {
+                out += source.substring(with: NSRange(location: at, length: match.range.location - at))
+                let piece = source.substring(with: match.range)
+                out += keep ? "\(piece.prefix(6))…\(piece.suffix(4))" : "<token \(piece.count) chars>"
+                at = match.range.location + match.range.length
+            }
+            shown = out + source.substring(from: at)
+        }
+        return "\"\(shown)\"\(spaces)"
     }
 }

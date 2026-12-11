@@ -3,7 +3,7 @@ import WirexMobileSDK
 
 /// One place to restyle every field on both surfaces.
 ///
-/// Appearance is a tab of its own and applies to BOTH surfaces: both screens listen for
+/// Appearance is a screen of its own and applies to BOTH surfaces: both screens listen for
 /// `LiveConfig.appearanceDidChange`, so a preset or a pasted document lands everywhere at once. That
 /// is also the invariant worth watching here — restyling must not clear what is typed into the
 /// collect form, and must not unmask a reveal row.
@@ -43,7 +43,7 @@ final class AppearanceViewController: UIViewController {
 
     private struct Preset {
         let name: String
-        /// What it is here to demonstrate. Shown under the button, so the tab teaches the vocabulary.
+        /// What it is here to demonstrate. Shown under the button, so the screen teaches the vocabulary.
         let exercises: String
         let light: [String: Any]
         let dark: [String: Any]

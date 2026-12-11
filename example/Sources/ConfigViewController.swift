@@ -1,7 +1,7 @@
 import UIKit
 
-/// The Config (debug) tab: a per-field form over `LiveConfig`, so QA types every integration
-/// parameter and credential straight into the running build — no rebuild, no source edit, no pasted
+/// The Config (debug) screen: a per-field form over `LiveConfig`, so every integration parameter
+/// and credential goes straight into the running build — no rebuild, no source edit, no pasted
 /// JSON. One binary, any partner's data.
 ///
 /// Mirrors the React Native example's Config screen: the same field contract (PARTNER-CONFIG.md) and
@@ -19,15 +19,17 @@ final class ConfigViewController: UIViewController {
     private struct FieldSpec { let key: String; let label: String; let hint: String?; let secure: Bool }
     private static let integration: [FieldSpec] = [
         FieldSpec(key: "chainId", label: "Chain ID", hint: "X-Chain-Id — Wirex assigns per integration", secure: false),
+        FieldSpec(key: "companyId", label: "Company ID", hint: "X-Company-Id — the Trade login names the user's company", secure: false),
         FieldSpec(key: "email", label: "User email", hint: "X-User-Email", secure: false),
         FieldSpec(key: "wallet", label: "User wallet", hint: "X-User-Wallet (EOA)", secure: false),
         FieldSpec(key: "cardId", label: "Card ID", hint: "the card Reveal / Collect act on", secure: false),
         FieldSpec(key: "cardholderName", label: "Cardholder name", hint: nil, secure: false),
-        FieldSpec(key: "baasApiUrl", label: "BaaS API URL", hint: "for the Wallet \u{201C}Fetch estimate\u{201D} helper", secure: false),
+        FieldSpec(key: "baasApiUrl", label: "BaaS API URL", hint: "the https host, no path — the Trade login and the Wallet \u{201C}Fetch estimate\u{201D} helper", secure: false),
     ]
     private static let secrets: [FieldSpec] = [
-        FieldSpec(key: "bearer", label: "Bearer token", hint: "getAccessToken — Wirex bearer for the user", secure: true),
+        FieldSpec(key: "bearer", label: "Bearer token", hint: "getAccessToken — Wirex bearer for the user; wins over the Trade login. Alone, Trade and Crypto read only, and take the chain from it", secure: true),
         FieldSpec(key: "actionToken", label: "Step-up action token", hint: "getActionToken — card data / PIN", secure: true),
+        FieldSpec(key: "ownerKey", label: "Owner key (testing only)", hint: "the test user's exported key — approves (signs) the set-up, each trade and each send, and the Trade login", secure: true),
     ]
 
     override func viewDidLoad() {
@@ -36,7 +38,7 @@ final class ConfigViewController: UIViewController {
         view.backgroundColor = Theme.bg
         buildLayout()
         refreshStatus()
-        // A seed deep link that arrives while this tab is on screen changes the store without a
+        // A seed deep link that arrives while this screen is on screen changes the store without a
         // viewWillAppear; mirror the new values into the fields, skipping the one being edited.
         NotificationCenter.default.addObserver(
             self, selector: #selector(syncFields), name: LiveConfig.credentialsDidChange, object: nil,
@@ -45,8 +47,10 @@ final class ConfigViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // Reflect whatever another path (a launch argument, a seed deep link) put in the store.
+        // Reflect whatever a seed deep link put in the store.
         syncFields()
+        // Draw the log lines that arrived while this screen was off screen.
+        renderDiag(force: true)
     }
 
     @objc private func syncFields() {
@@ -142,7 +146,7 @@ final class ConfigViewController: UIViewController {
         seedField.keyboardType = .URL
         seedField.returnKeyType = .done
         seedField.addTarget(self, action: #selector(applySeedLink), for: .editingDidEndOnExit)
-        seedStatus.text = "Paste the link the QA kit prints (the same one the app opens as a deep link); Apply fills every field below."
+        seedStatus.text = "Paste a seed link (the same one the app opens as a deep link); Apply fills every field below."
         seedStatus.font = .systemFont(ofSize: 12)
         seedStatus.textColor = Theme.textFaint
         seedStatus.numberOfLines = 0
@@ -173,7 +177,7 @@ final class ConfigViewController: UIViewController {
     private let diagView = EventLogView()
     private let diagCount = UILabel()
 
-    /// The process-wide `DiagLog`, live, with Share / Copy / Clear. What a tester attaches to a report.
+    /// The process-wide `DiagLog`, live, with Share / Copy / Clear. What goes with a bug report.
     private func diagnosticCard() -> UIView {
         let hint = caption(
             "Everything the example and the SDK reported this run: taps, deep links, config changes, "
@@ -195,19 +199,47 @@ final class ConfigViewController: UIViewController {
         ])
         buttons.axis = .horizontal
         buttons.spacing = 8
-        DiagLog.shared.observe(self) { [weak self] in self?.renderDiag() }
-        renderDiag()
+        DiagLog.shared.observe(self) { [weak self] in self?.scheduleDiagRender() }
+        renderDiag(force: true)
         return card([hint, diagView, diagCount, buttons])
     }
 
-    private func renderDiag() {
-        diagView.replace(DiagLog.shared.text)
-        diagCount.text = "\(DiagLog.shared.count) lines"
+    // The card draws the newest lines only, at most every `diagRenderInterval`, and only while the screen is in a
+    // window. Redrawing the whole log on every line froze the app: the log keeps up to 2000 lines, a trade adds several
+    // a second, and this screen stays alive after the first open. Share and Copy still hand over the whole log.
+    private static let diagShownLines = 200
+    private static let diagShownLineChars = 300
+    private static let diagRenderInterval: TimeInterval = 0.5
+    private var diagDirty = true
+    private var diagScheduled = false
+
+    private func scheduleDiagRender() {
+        diagDirty = true
+        guard !diagScheduled else { return }
+        diagScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.diagRenderInterval) { [weak self] in
+            self?.diagScheduled = false
+            self?.renderDiag(force: false)
+        }
+    }
+
+    /// `force` draws even before the view is in a window: the build of the card, and `viewWillAppear`.
+    private func renderDiag(force: Bool) {
+        guard diagDirty, force || viewIfLoaded?.window != nil else { return }
+        diagDirty = false
+        diagView.replace(DiagLog.shared.tail(Self.diagShownLines, maxLineChars: Self.diagShownLineChars))
+        let total = DiagLog.shared.count
+        diagCount.text = total > Self.diagShownLines
+            ? "\(total) lines · the last \(Self.diagShownLines) shown; Share and Copy take all"
+            : "\(total) lines"
     }
 
     @objc private func shareDiag() {
         diag.tap("Share log")
-        let sheet = UIActivityViewController(activityItems: [DiagLog.shared.exportText], applicationActivities: nil)
+        let text = DiagLog.shared.exportText
+        // A file, not a text item: a long text is refused by AirDrop to a Mac.
+        let item: Any = DiagLogFile.write(text, stack: "ios-native") ?? text
+        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         // iPad presents this as a popover and needs an anchor.
         sheet.popoverPresentationController?.sourceView = diagView
         sheet.popoverPresentationController?.sourceRect = diagView.bounds
@@ -247,7 +279,7 @@ final class ConfigViewController: UIViewController {
 
     private let captureSwitch = UISwitch()
 
-    /// DEV/TEST ONLY. Off = `dangerouslyDisableScreenProtection: true` on Reveal, Collect and 3DS, so QA can
+    /// DEV/TEST ONLY. Off = `dangerouslyDisableScreenProtection: true` on Reveal, Collect and 3DS, so a test can
     /// capture the surfaces (the Simulator renders the secure layer blank otherwise). A seed link can set
     /// the same key (`disableScreenProtection`). Never ship a build with it off to cardholders.
     private func screenCaptureCard() -> UIView {
@@ -256,7 +288,7 @@ final class ConfigViewController: UIViewController {
         label.font = .systemFont(ofSize: 14, weight: .bold)
         label.textColor = Theme.text
         let hint = UILabel()
-        hint.text = "On — card data is HIDDEN from screenshots / recording on Reveal, Collect & 3DS (the secure default).\nOff — data is VISIBLE so QA can capture it for a test."
+        hint.text = "On — card data is HIDDEN from screenshots / recording on Reveal, Collect & 3DS (the secure default).\nOff — data is VISIBLE, so a screenshot or a recording captures it."
         hint.font = .systemFont(ofSize: 12)
         hint.textColor = Theme.textFaint
         hint.numberOfLines = 0
@@ -349,10 +381,10 @@ final class ConfigViewController: UIViewController {
 
     @objc private func resetAll() {
         diag.tap("Reset all")
+        // The field being edited commits first: ending the edit after the reset would write its old text back.
+        view.endEditing(true)
         LiveConfig.shared.resetCredentials()
-        fields.forEach { $0.text = "" }
-        syncEnvironmentChips()
-        refreshStatus()
+        syncFields()
     }
 
     @objc private func dismissKeyboard() { view.endEditing(true) }
@@ -443,7 +475,7 @@ final class ConfigField: UITextField {
     override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: inset) }
 }
 
-/// The React Native example's palette, so the Config tab reads as the same product on every platform.
+/// The React Native example's palette, so the Config screen reads as the same product on every platform.
 enum Theme {
     static let bg = UIColor(red: 0x0E / 255, green: 0x0E / 255, blue: 0x1A / 255, alpha: 1)
     static let surface = UIColor(red: 0x17 / 255, green: 0x17 / 255, blue: 0x2A / 255, alpha: 1)
@@ -457,4 +489,19 @@ enum Theme {
     static let textDim = UIColor(red: 0xA0 / 255, green: 0xA0 / 255, blue: 0xC0 / 255, alpha: 1)
     static let textFaint = UIColor(red: 0x6D / 255, green: 0x6D / 255, blue: 0x8A / 255, alpha: 1)
     static let onAccent = UIColor.white
+}
+
+/// The log as a `.txt` file in the app's temporary folder, so the share sheet hands over a file: AirDrop to a Mac and
+/// mail take a file of any size, while a long text item is refused.
+enum DiagLogFile {
+    static func write(_ text: String, stack: String) -> URL? {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wirex-\(stack)-log-\(stamp).txt")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
 }

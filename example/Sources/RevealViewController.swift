@@ -35,7 +35,7 @@ final class RevealViewController: UIViewController {
 
     private let credentials = HostCredentialProvider()
     /// Nil until an environment resolves. (Re)built lazily in `configureAndCreateSession` — the chain
-    /// id and environment are read at CONFIGURE time, so a chain id typed on the Config tab after the
+    /// id and environment are read at CONFIGURE time, so a chain id typed on the Config screen after the
     /// screen appeared must reconfigure, not just rebuild the session.
     private var reveal: WirexReveal?
     /// The environment + chain id the SDK was last configured with, so a change can reconfigure.
@@ -54,7 +54,7 @@ final class RevealViewController: UIViewController {
         // sink receives has already been through the redactor; the level gate runs before the sink, so
         // nothing reaches here that the level did not permit. Values and tokens are never among the fields.
         logging: WirexLogging(level: .info, sink: ConsoleLogSink()),
-        // DEV/TEST ONLY, from the Config tab's "Screen capture" switch: off by default, so the value is
+        // DEV/TEST ONLY, from the Config screen's "Screen capture" switch: off by default, so the value is
         // drawn in the secure layer (blank on the Simulator, black in a capture). Never ship it on.
         dangerouslyDisableScreenProtection: LiveConfig.shared.isScreenProtectionDisabled
         )
@@ -139,22 +139,6 @@ final class RevealViewController: UIViewController {
     /// A real card belonging to the token's user. Pasted into the app (the "credentials" box).
     private var cardId: String { LiveConfig.shared.credential("cardId") }
 
-    /// Launch arguments, so the example can be driven by a script.
-    ///
-    /// Tapping cannot be automated from `simctl`, and a smoke test that only ever sees the first
-    /// frame verifies almost nothing. These let a UI test drive the screen on launch.
-    ///
-    ///     xcrun simctl launch <udid> com.wirexapp.baas.example -wirexAutoLoad -wirexReveal
-    ///
-    ///   -wirexAutoLoad     call load() once the session exists
-    ///   -wirexReveal       unmask after loading
-    ///   -wirexTheme dark   start in dark mode
-    private enum LaunchOption {
-        static let all = ProcessInfo.processInfo.arguments
-        static var autoLoad: Bool { all.contains("-wirexAutoLoad") }
-        static var reveal: Bool { all.contains("-wirexReveal") }
-    }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -162,17 +146,10 @@ final class RevealViewController: UIViewController {
         // The layout is built UNCONDITIONALLY; the SDK is configured lazily in
         // `configureAndCreateSession`, which re-runs on every Config change. An example that returned a
         // dead "unavailable" view when no chain id was set could never recover once the chain id was
-        // typed on the Config tab, because the chain id is read at configure time.
+        // typed on the Config screen, because the chain id is read at configure time.
         buildLayout()
         installKeyboardHandling()
         configureAndCreateSession()
-
-        if LaunchOption.autoLoad {
-            Task {
-                await runLoad()
-                if LaunchOption.reveal { applyMask(false) }
-            }
-        }
     }
 
     // MARK: - Keyboard
@@ -198,7 +175,7 @@ final class RevealViewController: UIViewController {
             name: LiveConfig.appearanceDidChange,
             object: nil
         )
-        // A value typed on the Config tab: rebuild the session if the card it captured changed.
+        // A value typed on the Config screen: rebuild the session if the card it captured changed.
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(credentialsDidChange),
@@ -216,7 +193,7 @@ final class RevealViewController: UIViewController {
         restyle()
     }
 
-    /// A credential typed on the Config tab. Rebuilds the session only when the captured identity
+    /// A credential typed on the Config screen. Rebuilds the session only when the captured identity
     /// (card id / cardholder) changed — the bearer and action token are read lazily, so they need no
     /// rebuild. A no-op until an environment resolved, since there is no session to rebuild.
     @objc private func credentialsDidChange() {
@@ -224,7 +201,7 @@ final class RevealViewController: UIViewController {
     }
 
     /// (Re)configures the SDK for the current environment + chain id, then opens a session. The chain
-    /// id / environment are read at configure time, so a value typed on the Config tab must reconfigure
+    /// id / environment are read at configure time, so a value typed on the Config screen must reconfigure
     /// here — recovering from the unavailable state — not merely rebuild the session.
     private func configureAndCreateSession() {
         switch Self.configuredEnvironment() {
@@ -237,7 +214,7 @@ final class RevealViewController: UIViewController {
             rowStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             let detail: String
             switch reason {
-            case .missingChainId: detail = "set the Chain ID on the Config tab, then it loads"
+            case .missingChainId: detail = "set the Chain ID on the Config screen, then it loads"
             case .notBuilt(let name, _): detail = "the SDK has no configuration for '\(name)'"
             case .unknownName(let name, _): detail = "unknown environment '\(name)'"
             case .malformedEndpoints(let name): detail = "could not resolve endpoints for '\(name)'"
@@ -295,8 +272,8 @@ final class RevealViewController: UIViewController {
         for field in fields {
             let row = WirexRevealFieldView()
             row.bind(session: created, field: field, strings: strings, appearance: currentAppearance())
-            // This app's tabs detach the screen rather than hide it, and the user is coming straight
-            // back — so a detach here is not a hand-off to anyone, and re-masking would make them
+            // A return to the list detaches this screen rather than destroying it, and the user is coming
+            // straight back — so a detach here is not a hand-off to anyone, and re-masking would make them
             // reveal again for no gain. A list recycling rows would leave this at its default.
             row.masksWhenDetached = false
             row.onCopy = { [weak self] copied in

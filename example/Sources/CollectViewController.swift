@@ -70,7 +70,7 @@ final class CollectViewController: UIViewController {
             name: LiveConfig.appearanceDidChange,
             object: nil
         )
-        // The environment or chain id changed on the Config tab: rebuild the form so the fresh
+        // The environment or chain id changed on the Config screen: rebuild the form so the fresh
         // connection takes effect. A rebuild clears what is typed, which is honest here — the
         // connection the form talks over has changed. A pasted bearer does NOT rebuild.
         NotificationCenter.default.addObserver(
@@ -129,7 +129,7 @@ final class CollectViewController: UIViewController {
             // A HOST sink: diagnostics land in this app's own console instead of the unified log.
             // The reveal screen leaves it out and gets the platform default — both are supported.
             logging: WirexLogging(level: .info, sink: ConsoleLogSink()),
-            // DEV/TEST ONLY, from the Config tab's "Screen capture" switch — see RevealViewController.
+            // DEV/TEST ONLY, from the Config screen's "Screen capture" switch — see RevealViewController.
             dangerouslyDisableScreenProtection: LiveConfig.shared.isScreenProtectionDisabled
         )
         self.collect = collect
@@ -265,7 +265,7 @@ final class CollectViewController: UIViewController {
     ///
     /// Rebuilds the form, because labels and placeholders are read when a row is built — which also
     /// clears what is typed. That is honest: a host changing its LOCALE mid-form is not a case worth
-    /// pretending about, and the SDK's own restyle path (the Appearance tab) is the one that must
+    /// pretending about, and the SDK's own restyle path (the Appearance screen) is the one that must
     /// preserve input.
     @objc private func applyStrings() {
         diag.tap("Apply strings")
@@ -291,11 +291,9 @@ final class CollectViewController: UIViewController {
         resultLabel.text = "—"
     }
 
-    // ── Keyboard shortcuts, for driving this harness ─────────────────────────────
+    // ── Keyboard shortcuts, for a hardware keyboard ─────────────────────────────
     //
-    // Example code, not SDK behaviour. A scripted run on a simulator has a hardware keyboard and no
-    // reliable way to synthesise a tap, and a human debugging with a keyboard attached gets the same
-    // affordance for free.
+    // Example code, not SDK behaviour.
 
     override var keyCommands: [UIKeyCommand]? {
         [
@@ -424,7 +422,7 @@ final class CollectViewController: UIViewController {
                 + "number rather than debugging the failure."
         ))
 
-        // Credentials and identity are entered on the Config tab now, shared by every surface.
+        // Credentials and identity are entered on the Config screen now, shared by every surface.
 
         // LAST, below everything. It is a tall editor for a thing most runs never touch, and
         // anywhere higher it pushes the form — the actual subject of the screen — off the

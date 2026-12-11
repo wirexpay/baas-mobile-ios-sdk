@@ -18,7 +18,7 @@ final class ThreeDSViewController: UIViewController {
 
     private var session: WirexThreeDSSession?
 
-    /// Rebuilt whenever the Config tab's environment or its Screen capture switch changes: both are
+    /// Rebuilt whenever the Config screen's environment or its Screen capture switch changes: both are
     /// read at construction.
     private var threeDS: WirexThreeDS?
     private var threeDSTestMode: Bool?
@@ -31,7 +31,7 @@ final class ThreeDSViewController: UIViewController {
         let fresh = WirexThreeDS(
             testMode: testMode,
             logging: WirexLogging(level: .info, sink: ConsoleLogSink()),
-            // DEV/TEST ONLY — the Config tab's Screen capture switch, the same one Reveal and Collect
+            // DEV/TEST ONLY — the Config screen's Screen capture switch, the same one Reveal and Collect
             // read. Off = the challenge stays visible while the screen is recorded (device clouds).
             dangerouslyDisableScreenProtection: protectionDisabled
         )
@@ -51,7 +51,7 @@ final class ThreeDSViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(restyle), name: LiveConfig.appearanceDidChange, object: nil
         )
-        // A seed link (deep link or the Config tab's field) may carry `threeDsUrl`: prefill the field.
+        // A seed link (deep link or the Config screen's field) may carry `threeDsUrl`: prefill the field.
         NotificationCenter.default.addObserver(
             self, selector: #selector(syncFromConfig), name: LiveConfig.credentialsDidChange, object: nil
         )
@@ -67,15 +67,6 @@ final class ThreeDSViewController: UIViewController {
         if !seeded.isEmpty, urlField.text != seeded, !urlField.isFirstResponder { urlField.text = seeded }
     }
 
-    /// A run that was given a URL on the command line starts on its own.
-    ///
-    /// Fires once, for scripted runs. A URL typed into the field still needs the button.
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard session == nil, !LaunchArgs.threeDsUrl.isEmpty else { return }
-        start()
-    }
-
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         guard traitCollection.userInterfaceStyle != previous?.userInterfaceStyle else { return }
@@ -86,7 +77,6 @@ final class ThreeDSViewController: UIViewController {
 
     private func buildControls() {
         urlField.placeholder = "three_ds_state.url"
-        urlField.text = LaunchArgs.threeDsUrl
         urlField.borderStyle = .roundedRect
         urlField.autocapitalizationType = .none
         urlField.autocorrectionType = .no

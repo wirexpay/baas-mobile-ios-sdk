@@ -42,7 +42,7 @@
         <string>UIInterfaceOrientationPortrait</string>
     </array>
     <!-- The `wirexqa://seed?d=<base64url(JSON)>` deep link that prefills the Config (see
-         AppDelegate.applySeedLink), so a partner or QA can arm a device without typing. -->
+         AppDelegate.applySeedLink), so a test device is set up without typing. -->
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

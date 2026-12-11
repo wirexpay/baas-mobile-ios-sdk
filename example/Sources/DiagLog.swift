@@ -2,11 +2,11 @@ import Foundation
 import UIKit
 import WirexMobileSDK
 
-/// The example's diagnostic log: everything the app and the SDK reported this run, in one place, so a
-/// tester can share it with a bug report instead of describing what happened.
+/// The example's diagnostic log: everything the app and the SDK reported this run, in one place, so it
+/// can go with a bug report instead of a description of what happened.
 ///
 /// One in-memory ring buffer for the process. Taps, deep links, Config changes, keyboard, SDK events
-/// and errors all land here, each line `HH:mm:ss.SSS [tag] message`. The Config tab shows it live and
+/// and errors all land here, each line `HH:mm:ss.SSS [tag] message`. The Config screen shows it live and
 /// offers Share / Copy / Clear.
 ///
 /// SECURITY: nothing sensitive is ever passed in — callers log key NAMES and value LENGTHS, never a
@@ -55,6 +55,16 @@ final class DiagLog {
 
     var text: String { lock.wirexWithLock { lines.joined(separator: "\n") } }
     var count: Int { lock.wirexWithLock { lines.count } }
+
+    /// The newest `maxLines` lines, each cut at `maxLineChars`: what the Config screen draws. Share and Copy take
+    /// `exportText`, the whole log.
+    func tail(_ maxLines: Int, maxLineChars: Int) -> String {
+        lock.wirexWithLock {
+            lines.suffix(maxLines)
+                .map { $0.count > maxLineChars ? String($0.prefix(maxLineChars)) + " …" : $0 }
+                .joined(separator: "\n")
+        }
+    }
 
     /// Header plus every line — what Share and Copy hand over.
     var exportText: String {
@@ -130,11 +140,14 @@ final class DiagLog {
     private static let jwt = try! NSRegularExpression(pattern: "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]+\\.?[A-Za-z0-9_-]*")
     private static let digits = try! NSRegularExpression(pattern: "(?<![0-9])[0-9]{13,19}(?![0-9])")
     private static let address = try! NSRegularExpression(pattern: "0x([0-9a-fA-F]{4})[0-9a-fA-F]{32}([0-9a-fA-F]{4})")
+    /// 32 bytes of hex: a private key, or a hash. Masked before the address rule could leave its tail.
+    private static let hex32 = try! NSRegularExpression(pattern: "(0x)?[0-9a-fA-F]{64}")
 
     // SECURITY: the last guard before a line is stored and shared. A token, a PAN-length number or a
     // wallet address is masked whatever path it arrived by; nothing above relies on callers alone.
     static func redact(_ message: String) -> String {
         var s = message
+        s = hex32.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "<hex32>")
         s = jwt.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "<jwt>")
         s = digits.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "<digits>")
         s = address.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "0x$1…$2")
