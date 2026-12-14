@@ -236,12 +236,12 @@ enum MarketData {
         let chainId: String
     }
 
-    /// The Trade screen's host and bearer: the BaaS API URL field of the Config screen.
-    static func request(config: LiveConfig = .shared, chainId: String) async throws -> Request {
-        let host = config.credential("baasApiUrl")
+    /// The host and bearer of one snapshot of the Config screen: the one the trade in use was built from.
+    static func request(snapshot: TradeLogin.Snapshot, chainId: String) async throws -> Request {
+        let host = snapshot.baasApiUrl
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
-        return Request(host: host, bearer: try await TradeLogin.shared.accessToken(), chainId: chainId)
+        return Request(host: host, bearer: try await TradeLogin.shared.accessToken(for: snapshot), chainId: chainId)
     }
 
     /// The URL of a GET. `query` is a list, so a key can repeat: the rates read takes one `tickers` per ticker.

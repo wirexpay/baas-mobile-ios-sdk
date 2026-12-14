@@ -306,6 +306,9 @@ final class TradeViewController: UIViewController, PanelBuilding {
     }
 
     @objc private func loadCatalog() {
+        // The Config values of the trade in use, read with it: its host and bearer read the prices too.
+        let snapshot = TradeLogin.Snapshot.current()
+        let chainId = (try? TradeIdentity.current())?.chainId ?? ""
         run("Load catalog", catalogLabel) { trade, at in
             let items = try await trade.catalog()
             guard self.isLive(at) else { return }
@@ -315,7 +318,7 @@ final class TradeViewController: UIViewController, PanelBuilding {
             // and says which read failed.
             let found: MarketData.CatalogPrices
             do {
-                let request = try await MarketData.request(chainId: try TradeIdentity.current().chainId)
+                let request = try await MarketData.request(snapshot: snapshot, chainId: chainId)
                 found = await MarketData.loadPrices(request, items: items.map { ($0.symbol, $0.market.rawValue) })
             } catch {
                 found = MarketData.CatalogPrices(prices: [:], problems: [TradeErrorText.line(error)])
@@ -416,9 +419,11 @@ final class TradeViewController: UIViewController, PanelBuilding {
             return
         }
         priceChart.show(line: "loading the chart…")
+        let snapshot = TradeLogin.Snapshot.current()
+        let chainId = (try? TradeIdentity.current())?.chainId ?? ""
         run("Chart \(item.symbol)", chartRunLabel) { _, at in
             do {
-                let request = try await MarketData.request(chainId: try TradeIdentity.current().chainId)
+                let request = try await MarketData.request(snapshot: snapshot, chainId: chainId)
                 let points = try await MarketData.loadHistory(request, id: id, scale: price.scale)
                 if self.isLive(at) { self.priceChart.show(symbol: item.symbol, points: points) }
             } catch {
@@ -443,9 +448,11 @@ final class TradeViewController: UIViewController, PanelBuilding {
         if text != typed { diag.app("trade: amount \"\(typed)\" read as \(text)") }
         guard !symbol.isEmpty else { return fail(quoteLabel, "set a symbol") }
         guard let amount = TradeGuards.usd(text) else { return fail(quoteLabel, "set a positive amount") }
-        // SECURITY: the typed buy amount meets the cap before anything is asked of the backend.
+        // SECURITY: the typed buy amount, with Circle's largest fee reserved on Arc, meets the cap before anything is
+        // asked of the backend. The environment and the chain are the trade's: it is built from the same Config.
         let environment = LiveConfig.shared.environment
-        if side == .buy, let refusal = TradeGuards.refusal(environment: environment, usd: amount) {
+        let chainId = (try? TradeIdentity.current())?.chainId ?? ""
+        if side == .buy, let refusal = TradeGuards.buyRefusal(environment: environment, usd: amount, chainId: chainId) {
             return fail(quoteLabel, refusal)
         }
         // The quote belongs to the config of the ask, read now: the answer can come after a change.
@@ -460,8 +467,8 @@ final class TradeViewController: UIViewController, PanelBuilding {
             self.quote = quote
             self.madeQuotes = self.madeQuotes.filter { $0.orderId != quote.orderId } + [quote]
             self.quoteScope = scope
-            // SECURITY: the quote's own worth meets the cap; a refused quote cannot be executed.
-            let refusal = TradeGuards.refusal(environment: environment, quote: quote)
+            // SECURITY: the most the quote can spend meets the cap; a refused quote cannot be executed.
+            let refusal = TradeGuards.refusal(environment: environment, quote: quote, chainId: chainId)
             self.quoteExecutable = refusal == nil
             self.quoteLabel.text = Self.describe(quote) + (refusal.map { "\n\($0)" } ?? "")
             self.quoteLabel.textColor = refusal == nil ? Theme.textDim : Theme.pink
@@ -472,8 +479,9 @@ final class TradeViewController: UIViewController, PanelBuilding {
         guard let quote, quoteExecutable else { return fail(tradeLabel, "get a quote first") }
         guard quoteScope == configScope() else { return fail(tradeLabel, "the config changed since the quote: get a new quote") }
         guard canSign({ fail(tradeLabel, $0) }) else { return }
-        // SECURITY: the cap again at Execute, on the environment as it stands now.
-        if let refusal = TradeGuards.refusal(environment: LiveConfig.shared.environment, quote: quote) {
+        // SECURITY: the cap again at Execute, on the environment and chain the trade in use is built from.
+        let chainId = (try? TradeIdentity.current())?.chainId ?? ""
+        if let refusal = TradeGuards.refusal(environment: LiveConfig.shared.environment, quote: quote, chainId: chainId) {
             quoteExecutable = false
             syncButtons()
             return fail(tradeLabel, refusal)
@@ -574,7 +582,8 @@ final class TradeViewController: UIViewController, PanelBuilding {
         let order = openOrders[sender.tag]
         guard canSign({ fail(ordersLabel, $0) }) else { return }
         let paired = Self.resumeQuote(madeQuotes, for: order.orderId)
-        // SECURITY: the cap of Execute, with the transfer fee of the quote that made the order (see resumeRefusal).
+        // SECURITY: the cap of Execute, on the terms of the quote that made the order when this run holds it, with
+        // Circle's largest fee reserved while an Arc funding is ahead (see resumeRefusal).
         let chainId = (try? TradeIdentity.current())?.chainId ?? ""
         if let refusal = TradeGuards.resumeRefusal(
             environment: LiveConfig.shared.environment, order: order, heldQuote: paired, chainId: chainId

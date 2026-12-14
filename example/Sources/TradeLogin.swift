@@ -1,9 +1,37 @@
 import Foundation
+import WirexMobileSDK
 
-/// The Trade screen's bearer: a pasted `bearer` wins, else a wallet-signature login with `ownerKey`, held in
-/// memory until 30 s before `expires_at`, as the route allows 10 logins per 15 minutes per IP.
+/// One `WirexTrade`'s or `WirexCrypto`'s bearer source: the login for the Config values it was built with. A call that
+/// still runs after a Config change keeps them, so it never sends the new config's bearer to the old one's host.
+final class BoundTokenProvider: WirexTradeTokenProvider {
+    let snapshot: TradeLogin.Snapshot
+
+    init(_ snapshot: TradeLogin.Snapshot) { self.snapshot = snapshot }
+
+    func accessToken() async throws -> String { try await TradeLogin.shared.accessToken(for: snapshot) }
+}
+
+/// The Trade and Crypto screens' bearer: a pasted `bearer` wins, else a wallet-signature login with `ownerKey`, held
+/// in memory per login scope until 30 s before `expires_at`, as the route allows 10 logins per 15 minutes per IP.
 actor TradeLogin {
     static let shared = TradeLogin()
+
+    /// The Config screen's values a bearer comes from, taken at one moment.
+    struct Snapshot: Sendable, Equatable {
+        let bearer: String
+        let ownerKey: String
+        let chainId: String
+        let companyId: String
+        let baasApiUrl: String
+
+        static func current(_ config: LiveConfig = .shared) -> Snapshot {
+            Snapshot(
+                bearer: config.credential("bearer"), ownerKey: config.credential("ownerKey"),
+                chainId: config.credential("chainId"), companyId: config.credential("companyId"),
+                baasApiUrl: config.credential("baasApiUrl")
+            )
+        }
+    }
 
     enum Failure: Error, CustomStringConvertible {
         case missing(String)
@@ -25,17 +53,20 @@ actor TradeLogin {
         let expiresAt: Date
     }
 
-    private var session: Session?
+    /// The tokens held now, by login scope: a surface of one config never evicts the token of another that still runs.
+    private var sessions: [String: Session] = [:]
     /// The logins running now, by scope. A caller for another scope never ends or replaces one that runs.
     private var inFlight: [String: Task<Session, Error>] = [:]
 
-    func accessToken() async throws -> String {
-        let config = LiveConfig.shared
-        let pasted = config.credential("bearer")
-        if !pasted.isEmpty { return pasted }
+    /// The bearer the Config screen gives now, for a call outside the SDK surfaces.
+    func accessToken() async throws -> String { try await accessToken(for: .current()) }
 
-        let request = try LoginRequest(config: config)
-        if let session, session.scope == request.scope, session.expiresAt.timeIntervalSinceNow > 30 {
+    /// The bearer of one snapshot of the Config screen.
+    func accessToken(for snapshot: Snapshot) async throws -> String {
+        if !snapshot.bearer.isEmpty { return snapshot.bearer }
+
+        let request = try LoginRequest(snapshot: snapshot)
+        if let session = sessions[request.scope], session.expiresAt.timeIntervalSinceNow > 30 {
             return session.bearer
         }
         // One login at a time per scope: parallel reads share it instead of each spending an attempt. The actor is
@@ -45,12 +76,12 @@ actor TradeLogin {
         inFlight[request.scope] = task
         defer { if inFlight[request.scope] == task { inFlight[request.scope] = nil } }
         let fresh = try await task.value
-        session = fresh
+        sessions[request.scope] = fresh
         return fresh.bearer
     }
 
-    /// Drops the held token, so the next call logs in again.
-    func forget() { session = nil }
+    /// Drops the held tokens, so the next call logs in again.
+    func forget() { sessions.removeAll() }
 
     private struct LoginRequest {
         let host: String
@@ -61,14 +92,14 @@ actor TradeLogin {
         /// A token is for one key, company, chain and host; a change to any of them logs in again.
         var scope: String { [signer.address, companyId, chainId, host].joined(separator: "|") }
 
-        init(config: LiveConfig) throws {
+        init(snapshot: Snapshot) throws {
             // The host comes from Config only: the example names no host of its own.
-            host = config.credential("baasApiUrl")
+            host = snapshot.baasApiUrl
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
-            chainId = config.credential("chainId")
-            companyId = config.credential("companyId")
-            let key = config.credential("ownerKey")
+            chainId = snapshot.chainId
+            companyId = snapshot.companyId
+            let key = snapshot.ownerKey
             // SECURITY: https only, as the signed login goes to whatever host is typed.
             guard host.hasPrefix("https://") else { throw Failure.missing("an https BaaS API URL on the Config screen") }
             guard !chainId.isEmpty else { throw Failure.missing("the chain id") }
