@@ -91,8 +91,20 @@ enum TradeGuards {
     /// it, gives the terms. A buy whose funding is still ahead on Arc reserves Circle's largest fee either way; one past
     /// its funding paid the fee already.
     static func resumeRefusal(environment: String, order: WirexTradeOpenOrder, heldQuote: WirexTradeQuote?, chainId: String) -> String? {
-        let fundingAhead = order.side == .buy && order.nextStep.map { beforeFunding.contains($0) } == true
-        if let heldQuote, heldQuote.orderId == order.orderId {
+        resumeRefusal(
+            environment: environment, orderId: order.orderId, side: order.side, amountIn: order.amountIn,
+            inDecimals: order.tokenInDecimals, estimatedOut: order.estimatedAmountOut, outDecimals: order.tokenOutDecimals,
+            nextStep: order.nextStep, heldQuote: heldQuote, chainId: chainId
+        )
+    }
+
+    /// The same rule on an open order's parts, so a test can drive it: the SDK makes `WirexTradeOpenOrder` only itself.
+    static func resumeRefusal(
+        environment: String, orderId: String, side: WirexTradeSide, amountIn: String, inDecimals: Int,
+        estimatedOut: String, outDecimals: Int, nextStep: WirexTradeStep?, heldQuote: WirexTradeQuote?, chainId: String
+    ) -> String? {
+        let fundingAhead = side == .buy && nextStep.map { beforeFunding.contains($0) } == true
+        if let heldQuote, heldQuote.orderId == orderId {
             return refusal(
                 environment: environment, side: heldQuote.side, amountIn: heldQuote.amountIn, inDecimals: heldQuote.tokenInDecimals,
                 estimatedOut: heldQuote.estimatedAmountOut, outDecimals: heldQuote.tokenOutDecimals,
@@ -100,9 +112,8 @@ enum TradeGuards {
             )
         }
         return refusal(
-            environment: environment, side: order.side, amountIn: order.amountIn, inDecimals: order.tokenInDecimals,
-            estimatedOut: order.estimatedAmountOut, outDecimals: order.tokenOutDecimals, transferFee: nil,
-            chainId: chainId, fundingAhead: fundingAhead
+            environment: environment, side: side, amountIn: amountIn, inDecimals: inDecimals,
+            estimatedOut: estimatedOut, outDecimals: outDecimals, transferFee: nil, chainId: chainId, fundingAhead: fundingAhead
         )
     }
 

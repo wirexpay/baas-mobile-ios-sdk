@@ -166,6 +166,49 @@ final class TradeTabTests: XCTestCase {
         XCTAssertNil(refusal("99990000", fundingAhead: true, chainId: arc, environment: "test"))
     }
 
+    func testResumeDerivesTheFundingFromTheNextStepWithAndWithoutTheHeldQuote() {
+        let arc = "5042002"
+        let orderId = quote(side: .buy).orderId
+        func resume(_ amountIn: String, _ next: WirexTradeStep?, held: WirexTradeQuote? = nil, chainId: String = arc) -> String? {
+            TradeGuards.resumeRefusal(
+                environment: "production", orderId: orderId, side: .buy, amountIn: amountIn, inDecimals: 6,
+                estimatedOut: "1", outDecimals: 18, nextStep: next, heldQuote: held, chainId: chainId
+            )
+        }
+        // Before the funding on Arc: Circle's largest fee is reserved, with the held quote or without it.
+        for step: WirexTradeStep in [.store, .submit, .fundRequest, .fundExecute] {
+            XCTAssertNil(resume("5000000", step), "\(step) with no quote")
+            XCTAssertNotNil(resume("5000001", step), "\(step) with no quote")
+            XCTAssertNil(resume("5000000", step, held: quote(side: .buy, amountIn: "5000000", transferFee: "20000")), "\(step) with the quote")
+            XCTAssertNotNil(resume("5000001", step, held: quote(side: .buy, amountIn: "5000001", transferFee: "20000")), "\(step) with the quote")
+        }
+        // Past the funding the fee was paid: the order's own amount counts.
+        XCTAssertNil(resume("9990000", .awaitOrder))
+        XCTAssertNotNil(resume("10010000", .awaitOrder))
+        // A quote of another order is not this order's: the order's own terms count.
+        let other = quote(side: .buy, amountIn: "1000000", transferFee: "0", orderId: "another-order")
+        XCTAssertNotNil(resume("9990000", .fundRequest, held: other))
+        // On Base the funding has no fee.
+        XCTAssertNil(resume("9990000", .fundRequest, chainId: "8453"))
+        XCTAssertNotNil(resume("9990000", .fundRequest, held: quote(side: .buy, amountIn: "9990000", transferFee: "20000"), chainId: "8453"))
+    }
+
+    func testTheSurfaceKeyChangesWithTheCompanyTheHostAndTheBearer() {
+        let base = TradeLogin.Snapshot(
+            bearer: "", ownerKey: "", chainId: "8453", companyId: "company-a", baasApiUrl: "https://api.example.invalid"
+        )
+        let scope = "production|8453|0x0000000000000000000000000000000000000001|key"
+        let key = TradeSession.key(scope: scope, base)
+        XCTAssertEqual(TradeSession.key(scope: scope, base), key)
+        let variants = [
+            TradeLogin.Snapshot(bearer: "", ownerKey: "", chainId: "8453", companyId: "company-b", baasApiUrl: base.baasApiUrl),
+            TradeLogin.Snapshot(bearer: "", ownerKey: "", chainId: "8453", companyId: base.companyId, baasApiUrl: "https://other.example.invalid"),
+            TradeLogin.Snapshot(bearer: "fake-bearer", ownerKey: "", chainId: "8453", companyId: base.companyId, baasApiUrl: base.baasApiUrl),
+        ]
+        for variant in variants { XCTAssertNotEqual(TradeSession.key(scope: scope, variant), key) }
+        XCTAssertFalse(TradeSession.key(scope: scope, variants[2]).contains("fake-bearer"))
+    }
+
     func testTheSurfaceKeyTellsTwoBearersApartWithoutHoldingEither() {
         let first = TradeSession.fingerprint("fake-bearer-a")
         XCTAssertNotEqual(first, TradeSession.fingerprint("fake-bearer-b"))
@@ -256,13 +299,14 @@ final class TradeTabTests: XCTestCase {
 
     /// A quote with fake terms: USDC at 6 decimals on the USD side, a token at 18 on the other.
     private func quote(
-        side: WirexTradeSide, amountIn: String = "1", estimatedOut: String = "1", transferFee: String? = nil
+        side: WirexTradeSide, amountIn: String = "1", estimatedOut: String = "1", transferFee: String? = nil,
+        orderId: String = "00000000-0000-0000-0000-000000000001"
     ) -> WirexTradeQuote {
         let usdc = "0x0000000000000000000000000000000000000001"
         let token = "0x0000000000000000000000000000000000000002"
         let buy = side == .buy
         return WirexTradeQuote(
-            orderId: "00000000-0000-0000-0000-000000000001", market: .stock, side: side, symbol: "TEST", token: token,
+            orderId: orderId, market: .stock, side: side, symbol: "TEST", token: token,
             wallet: usdc, executionMethod: "System", tokenIn: buy ? usdc : token, amountIn: amountIn,
             tokenInDecimals: buy ? 6 : 18, tokenOut: buy ? token : usdc, estimatedAmountOut: estimatedOut,
             minimumAmountOut: estimatedOut, tokenOutDecimals: buy ? 18 : 6, recipient: usdc, returnTo: usdc,

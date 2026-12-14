@@ -121,8 +121,7 @@ extension PanelBuilding {
     /// token provider keeps (the bearer as a short hash). A screen clears what it shows, and drops what a running call
     /// answers, when this changes.
     func resultsScope() -> String {
-        let snapshot = TradeLogin.Snapshot.current()
-        return [configScope(), snapshot.companyId, snapshot.baasApiUrl, TradeSession.fingerprint(snapshot.bearer)].joined(separator: "|")
+        TradeSession.key(scope: configScope(), .current())
     }
 
     /// True when the screens can sign. Else the label shows why not, and nothing is asked of the SDK.

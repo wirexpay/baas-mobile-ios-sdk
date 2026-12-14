@@ -13,8 +13,8 @@ final class TradeSession: @unchecked Sendable {
 
     /// What a surface is built from: the identity's scope, and the company, the host and the bearer its token provider
     /// keeps. The bearer counts as a short hash, so the key never holds it.
-    static func key(_ identity: TradeIdentity, _ snapshot: TradeLogin.Snapshot) -> String {
-        [identity.scope, snapshot.companyId, snapshot.baasApiUrl, fingerprint(snapshot.bearer)].joined(separator: "|")
+    static func key(scope: String, _ snapshot: TradeLogin.Snapshot) -> String {
+        [scope, snapshot.companyId, snapshot.baasApiUrl, fingerprint(snapshot.bearer)].joined(separator: "|")
     }
 
     /// A short hash of the bearer: two bearers tell apart without the key holding either.
@@ -26,7 +26,7 @@ final class TradeSession: @unchecked Sendable {
     func trade() throws -> WirexTrade {
         let identity = try TradeIdentity.current()
         let snapshot = TradeLogin.Snapshot.current()
-        let key = Self.key(identity, snapshot)
+        let key = Self.key(scope: identity.scope, snapshot)
         return try lock.wirexWithLock {
             if let current, current.key == key { return current.trade }
             let trade = try WirexTrade.create(
@@ -43,7 +43,7 @@ final class TradeSession: @unchecked Sendable {
     func crypto() throws -> WirexCrypto {
         let identity = try TradeIdentity.current()
         let snapshot = TradeLogin.Snapshot.current()
-        let key = Self.key(identity, snapshot)
+        let key = Self.key(scope: identity.scope, snapshot)
         return try lock.wirexWithLock {
             if let currentCrypto, currentCrypto.key == key { return currentCrypto.crypto }
             let crypto = try WirexCrypto.create(
