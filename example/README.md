@@ -60,12 +60,15 @@ The field contract is the same across the React Native / Android / Flutter examp
 
 The screen runs a real trade. On `production` it moves real money, so it refuses any trade worth more
 than 10 USD: on the typed buy amount, on the quote, again at **Execute**, and on an open order before
-**Resume**. On `test`, the catalog and quotes work, but the set-up and trades cannot run.
+**Resume**. On Arc the SDK reads Circle's fee again when it funds a buy, up to 5 USDC, so the cap counts that
+largest fee: a production buy on Arc is at most 5 USD. On `test`, the catalog and quotes work, but the set-up and
+trades cannot run.
 
 It signs with a test user's exported key, `ownerKey`. The key stays in memory, and the
 `TestOnlySigner.swift` file that uses it is for testing only. The screen gets its bearer by logging in
 with the key, through `POST /api/v1/user/authorize`, on `baasApiUrl`, which must be set. A pasted `bearer` wins
-over the login.
+over the login. A change on the Config screen builds a new `WirexTrade` and `WirexCrypto`; a call that still runs
+keeps the bearer, the host and the key it started with.
 
 With a pasted `bearer` and no `ownerKey`, the Trade and Crypto screens read only. They read the account, the
 catalog, a quote, the open orders, the balances, the pending sends and the deposit addresses. The example refuses

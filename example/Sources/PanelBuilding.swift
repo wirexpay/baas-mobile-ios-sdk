@@ -117,11 +117,11 @@ extension PanelBuilding {
         (try? TradeIdentity.current())?.scope ?? LiveConfig.shared.environment
     }
 
-    /// What a screen's shown results belong to: the engine's scope, and the company and host its login names. A
-    /// screen clears what it shows, and drops what a running call answers, when this changes.
+    /// What a screen's shown results belong to: the engine's scope, and the company, the host and the bearer its
+    /// token provider keeps (the bearer as a short hash). A screen clears what it shows, and drops what a running call
+    /// answers, when this changes.
     func resultsScope() -> String {
-        let config = LiveConfig.shared
-        return [configScope(), config.credential("companyId"), config.credential("baasApiUrl")].joined(separator: "|")
+        TradeSession.key(scope: configScope(), .current())
     }
 
     /// True when the screens can sign. Else the label shows why not, and nothing is asked of the SDK.

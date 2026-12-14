@@ -1,27 +1,39 @@
+import CryptoKit
 import Foundation
 import WirexMobileSDK
 
-/// The login is the SDK's bearer source as it stands: a pasted bearer, or the key's own login.
-extension TradeLogin: WirexTradeTokenProvider {}
-
-/// One `WirexTrade` and one `WirexCrypto`, built again when the environment, the chain or the signer
-/// changes. The company id and the host only change the login, which notices by itself.
+/// One `WirexTrade` and one `WirexCrypto`, built again when the environment, the chain, the signer, the company, the
+/// host or the bearer changes. Each keeps a token provider bound to the Config values it was built with.
 final class TradeSession: @unchecked Sendable {
     static let shared = TradeSession()
 
     private let lock = NSLock()
-    private var current: (scope: String, trade: WirexTrade)?
-    private var currentCrypto: (scope: String, crypto: WirexCrypto)?
+    private var current: (key: String, trade: WirexTrade)?
+    private var currentCrypto: (key: String, crypto: WirexCrypto)?
+
+    /// What a surface is built from: the identity's scope, and the company, the host and the bearer its token provider
+    /// keeps. The bearer counts as a short hash, so the key never holds it.
+    static func key(scope: String, _ snapshot: TradeLogin.Snapshot) -> String {
+        [scope, snapshot.companyId, snapshot.baasApiUrl, fingerprint(snapshot.bearer)].joined(separator: "|")
+    }
+
+    /// A short hash of the bearer: two bearers tell apart without the key holding either.
+    static func fingerprint(_ text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        return Hex.encode(Array(SHA256.hash(data: Data(text.utf8)).prefix(8)))
+    }
 
     func trade() throws -> WirexTrade {
         let identity = try TradeIdentity.current()
+        let snapshot = TradeLogin.Snapshot.current()
+        let key = Self.key(scope: identity.scope, snapshot)
         return try lock.wirexWithLock {
-            if let current, current.scope == identity.scope { return current.trade }
+            if let current, current.key == key { return current.trade }
             let trade = try WirexTrade.create(
-                testMode: LiveConfig.shared.isTestMode, chainId: identity.chainId, tokenProvider: TradeLogin.shared,
+                testMode: LiveConfig.shared.isTestMode, chainId: identity.chainId, tokenProvider: BoundTokenProvider(snapshot),
                 signer: identity.signer, logging: WirexLogging(level: .debug, sink: ConsoleLogSink())
             )
-            current = (identity.scope, trade)
+            current = (key, trade)
             diag.sdk("trade: built for \(identity.environment) on chain \(identity.chainId)\(identity.isReadOnly ? ", read-only" : "")")
             return trade
         }
@@ -30,13 +42,15 @@ final class TradeSession: @unchecked Sendable {
     /// The Crypto screen's `WirexCrypto`, on the same signer and login as the trade.
     func crypto() throws -> WirexCrypto {
         let identity = try TradeIdentity.current()
+        let snapshot = TradeLogin.Snapshot.current()
+        let key = Self.key(scope: identity.scope, snapshot)
         return try lock.wirexWithLock {
-            if let currentCrypto, currentCrypto.scope == identity.scope { return currentCrypto.crypto }
+            if let currentCrypto, currentCrypto.key == key { return currentCrypto.crypto }
             let crypto = try WirexCrypto.create(
-                testMode: LiveConfig.shared.isTestMode, chainId: identity.chainId, tokenProvider: TradeLogin.shared,
+                testMode: LiveConfig.shared.isTestMode, chainId: identity.chainId, tokenProvider: BoundTokenProvider(snapshot),
                 signer: identity.signer, logging: WirexLogging(level: .debug, sink: ConsoleLogSink())
             )
-            currentCrypto = (identity.scope, crypto)
+            currentCrypto = (key, crypto)
             diag.sdk("crypto: built for \(identity.environment) on chain \(identity.chainId)\(identity.isReadOnly ? ", read-only" : "")")
             return crypto
         }

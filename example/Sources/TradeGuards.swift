@@ -33,44 +33,88 @@ enum TradeGuards {
         return refusal(environment: environment, usd: paid + fee)
     }
 
-    static func refusal(environment: String, quote: WirexTradeQuote) -> String? {
-        refusal(
-            environment: environment, side: quote.side, amountIn: quote.amountIn, inDecimals: quote.tokenInDecimals,
-            estimatedOut: quote.estimatedAmountOut, outDecimals: quote.tokenOutDecimals, transferFee: quote.transferFee
-        )
-    }
-
-    static func refusal(environment: String, order: WirexTradeOpenOrder) -> String? {
-        refusal(
-            environment: environment, side: order.side, amountIn: order.amountIn, inDecimals: order.tokenInDecimals,
-            estimatedOut: order.estimatedAmountOut, outDecimals: order.tokenOutDecimals, transferFee: nil
-        )
-    }
-
-    /// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee.
+    /// The largest fee the SDK lets an Arc buy's funding pay: it refuses a burn whose Circle fee is over 5 USDC. The
+    /// SDK reads that fee again when it funds the buy, so the quote's `transferFee` is an estimate and bounds nothing.
+    static let maxFundingFeeUSD: Decimal = 5
+    /// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, Circle's fee.
     static let beforeFunding: Set<WirexTradeStep> = [.store, .submit, .fundRequest, .fundExecute]
     /// Base, where a buy's funding is a plain transfer with no fee.
-    static let baseChainId = "8453"
-    static let feeUnknown =
-        "refused: the transfer fee of this production Arc buy is not known; resume it with the quote that made it, in the same run"
+    static let baseChainId = 8453
 
-    /// Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds
-    /// it, is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc
-    /// is refused: the CCTP fee the funding adds cannot be read from the order.
-    static func resumeRefusal(environment: String, order: WirexTradeOpenOrder, heldQuote: WirexTradeQuote?, chainId: String) -> String? {
-        if let heldQuote, heldQuote.orderId == order.orderId { return refusal(environment: environment, quote: heldQuote) }
-        return resumeRefusal(
-            environment: environment, orderRefusal: refusal(environment: environment, order: order),
-            isBuy: order.side == .buy, nextStep: order.nextStep, chainId: chainId
+    /// The SDK reads the chain as a number, so `08453` is Base to it: the cap reads it the same way. A chain that is
+    /// not a number counts as Arc, which reserves the fee.
+    static func onArc(_ chainId: String) -> Bool { Int(chainId.trimmingCharacters(in: .whitespaces)) != baseChainId }
+
+    // SECURITY: a buy whose funding on Arc is still ahead can spend its amount and Circle's largest fee.
+    private static func arcBuyRefusal(environment: String, spendsUSD: Decimal) -> String? {
+        guard environment == "production" else { return nil }
+        let most = spendsUSD + maxFundingFeeUSD
+        guard most <= productionCapUSD else {
+            return "refused: on production an Arc buy may spend at most \(productionCapUSD) USD with Circle's largest fee of "
+                + "\(maxFundingFeeUSD) USDC, this one can spend \(most) USD"
+        }
+        return nil
+    }
+
+    /// Before the quote: a typed buy amount, with Circle's largest fee reserved on Arc.
+    static func buyRefusal(environment: String, usd: Decimal, chainId: String) -> String? {
+        onArc(chainId) ? arcBuyRefusal(environment: environment, spendsUSD: usd) : refusal(environment: environment, usd: usd)
+    }
+
+    /// The rule on its parts, so a test can drive it: a buy whose funding on Arc is still ahead counts Circle's
+    /// largest fee instead of the quote's estimate; anything else counts its own terms.
+    static func refusal(
+        environment: String, side: WirexTradeSide, amountIn: String, inDecimals: Int,
+        estimatedOut: String, outDecimals: Int, transferFee: String?, chainId: String, fundingAhead: Bool
+    ) -> String? {
+        guard side == .buy, fundingAhead, onArc(chainId) else {
+            return refusal(
+                environment: environment, side: side, amountIn: amountIn, inDecimals: inDecimals,
+                estimatedOut: estimatedOut, outDecimals: outDecimals, transferFee: transferFee
+            )
+        }
+        guard environment == "production" else { return nil }
+        guard let paid = value(units: amountIn, decimals: inDecimals) else { return "refused: the trade's value is not a number" }
+        return arcBuyRefusal(environment: environment, spendsUSD: paid)
+    }
+
+    /// At the quote and again at Execute: the funding of a new order is always ahead.
+    static func refusal(environment: String, quote: WirexTradeQuote, chainId: String) -> String? {
+        refusal(
+            environment: environment, side: quote.side, amountIn: quote.amountIn, inDecimals: quote.tokenInDecimals,
+            estimatedOut: quote.estimatedAmountOut, outDecimals: quote.tokenOutDecimals, transferFee: quote.transferFee,
+            chainId: chainId, fundingAhead: true
         )
     }
 
-    /// The rule for an order with no held quote, on its parts, so a test can drive it.
-    static func resumeRefusal(environment: String, orderRefusal: String?, isBuy: Bool, nextStep: WirexTradeStep?, chainId: String) -> String? {
-        guard environment == "production" else { return nil }
-        if let orderRefusal { return orderRefusal }
-        let fundingAhead = isBuy && nextStep.map { beforeFunding.contains($0) } == true
-        return fundingAhead && chainId.trimmingCharacters(in: .whitespaces) != baseChainId ? feeUnknown : nil
+    /// Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds
+    /// it, gives the terms. A buy whose funding is still ahead on Arc reserves Circle's largest fee either way; one past
+    /// its funding paid the fee already.
+    static func resumeRefusal(environment: String, order: WirexTradeOpenOrder, heldQuote: WirexTradeQuote?, chainId: String) -> String? {
+        resumeRefusal(
+            environment: environment, orderId: order.orderId, side: order.side, amountIn: order.amountIn,
+            inDecimals: order.tokenInDecimals, estimatedOut: order.estimatedAmountOut, outDecimals: order.tokenOutDecimals,
+            nextStep: order.nextStep, heldQuote: heldQuote, chainId: chainId
+        )
+    }
+
+    /// The same rule on an open order's parts, so a test can drive it: the SDK makes `WirexTradeOpenOrder` only itself.
+    static func resumeRefusal(
+        environment: String, orderId: String, side: WirexTradeSide, amountIn: String, inDecimals: Int,
+        estimatedOut: String, outDecimals: Int, nextStep: WirexTradeStep?, heldQuote: WirexTradeQuote?, chainId: String
+    ) -> String? {
+        let fundingAhead = side == .buy && nextStep.map { beforeFunding.contains($0) } == true
+        if let heldQuote, heldQuote.orderId == orderId {
+            return refusal(
+                environment: environment, side: heldQuote.side, amountIn: heldQuote.amountIn, inDecimals: heldQuote.tokenInDecimals,
+                estimatedOut: heldQuote.estimatedAmountOut, outDecimals: heldQuote.tokenOutDecimals,
+                transferFee: heldQuote.transferFee, chainId: chainId, fundingAhead: fundingAhead
+            )
+        }
+        return refusal(
+            environment: environment, side: side, amountIn: amountIn, inDecimals: inDecimals,
+            estimatedOut: estimatedOut, outDecimals: outDecimals, transferFee: nil, chainId: chainId, fundingAhead: fundingAhead
+        )
     }
 
     /// What a send's token counts as in USD: dollar coins at face value, euro coins at 1.25.

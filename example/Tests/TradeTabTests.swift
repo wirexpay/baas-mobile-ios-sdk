@@ -26,15 +26,17 @@ final class TradeTabTests: XCTestCase {
     }
 
     func testBuyQuoteCountsCirclesFee() {
-        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .buy, amountIn: "9990000")))
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .buy, amountIn: "9990000"), chainId: "8453"))
         XCTAssertNotNil(
-            TradeGuards.refusal(environment: "production", quote: quote(side: .buy, amountIn: "9990000", transferFee: "20000"))
+            TradeGuards.refusal(
+                environment: "production", quote: quote(side: .buy, amountIn: "9990000", transferFee: "20000"), chainId: "8453"
+            )
         )
     }
 
     func testSaleQuoteIsWorthItsUSDCOut() {
-        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .sell, estimatedOut: "10000000")))
-        XCTAssertNotNil(TradeGuards.refusal(environment: "production", quote: quote(side: .sell, estimatedOut: "10000001")))
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .sell, estimatedOut: "10000000"), chainId: "8453"))
+        XCTAssertNotNil(TradeGuards.refusal(environment: "production", quote: quote(side: .sell, estimatedOut: "10000001"), chainId: "8453"))
     }
 
     func testOrderTermsMeetTheCap() {
@@ -128,23 +130,92 @@ final class TradeTabTests: XCTestCase {
     func testResumeChecksTheHeldQuoteWithItsTransferFee() {
         // 9.99 USDC and a 0.02 transfer fee: over the cap, though the open order's own terms are not.
         let held = quote(side: .buy, amountIn: "9990000", transferFee: "20000")
-        XCTAssertNotNil(TradeGuards.refusal(environment: "production", quote: held))
+        XCTAssertNotNil(TradeGuards.refusal(environment: "production", quote: held, chainId: "8453"))
         let under = quote(side: .buy, amountIn: "9000000", transferFee: "20000")
-        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: under))
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: under, chainId: "8453"))
     }
 
-    func testResumeRefusesAnArcBuyBeforeItsFundingWithNoQuote() {
+    func testArcBuyCountsCirclesLargestFeeNotTheQuoteEstimate() {
         let arc = "5042002"
-        let refused = TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: arc)
-        XCTAssertEqual(refused, TradeGuards.feeUnknown)
-        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: "8453"))
-        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: true, nextStep: .awaitOrder, chainId: arc))
-        XCTAssertNil(TradeGuards.resumeRefusal(environment: "production", orderRefusal: nil, isBuy: false, nextStep: .submit, chainId: arc))
-        XCTAssertNil(TradeGuards.resumeRefusal(environment: "test", orderRefusal: nil, isBuy: true, nextStep: .fundRequest, chainId: arc))
-        XCTAssertEqual(
-            TradeGuards.resumeRefusal(environment: "production", orderRefusal: "over", isBuy: true, nextStep: .awaitOrder, chainId: arc),
-            "over"
+        // The SDK reads the fee again at funding, up to 5 USDC: a 5.00 USD buy can spend 10.00 USD.
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .buy, amountIn: "5000000", transferFee: "10000"), chainId: arc))
+        XCTAssertNotNil(
+            TradeGuards.refusal(environment: "production", quote: quote(side: .buy, amountIn: "5000001", transferFee: "10000"), chainId: arc)
         )
+        XCTAssertNil(TradeGuards.buyRefusal(environment: "production", usd: 5, chainId: arc))
+        XCTAssertNotNil(TradeGuards.buyRefusal(environment: "production", usd: Decimal(string: "5.01")!, chainId: arc))
+        XCTAssertNil(TradeGuards.buyRefusal(environment: "production", usd: 10, chainId: "8453"))
+        // A sale pays no funding fee.
+        XCTAssertNil(TradeGuards.refusal(environment: "production", quote: quote(side: .sell, estimatedOut: "10000000"), chainId: arc))
+    }
+
+    func testResumeReservesTheFeeWhileAnArcFundingIsAhead() {
+        let arc = "5042002"
+        func refusal(_ amountIn: String, fundingAhead: Bool, chainId: String, environment: String = "production") -> String? {
+            TradeGuards.refusal(
+                environment: environment, side: .buy, amountIn: amountIn, inDecimals: 6, estimatedOut: "1", outDecimals: 18,
+                transferFee: nil, chainId: chainId, fundingAhead: fundingAhead
+            )
+        }
+        XCTAssertNil(refusal("5000000", fundingAhead: true, chainId: arc))
+        XCTAssertNotNil(refusal("9990000", fundingAhead: true, chainId: arc))
+        XCTAssertNil(refusal("9990000", fundingAhead: false, chainId: arc), "past its funding the fee was paid")
+        XCTAssertNotNil(refusal("10010000", fundingAhead: false, chainId: arc))
+        XCTAssertNil(refusal("9990000", fundingAhead: true, chainId: "8453"))
+        XCTAssertNil(refusal("9990000", fundingAhead: true, chainId: "08453"), "the chain reads as a number, as the SDK reads it")
+        XCTAssertNil(refusal("99990000", fundingAhead: true, chainId: arc, environment: "test"))
+    }
+
+    func testResumeDerivesTheFundingFromTheNextStepWithAndWithoutTheHeldQuote() {
+        let arc = "5042002"
+        let orderId = quote(side: .buy).orderId
+        func resume(_ amountIn: String, _ next: WirexTradeStep?, held: WirexTradeQuote? = nil, chainId: String = arc) -> String? {
+            TradeGuards.resumeRefusal(
+                environment: "production", orderId: orderId, side: .buy, amountIn: amountIn, inDecimals: 6,
+                estimatedOut: "1", outDecimals: 18, nextStep: next, heldQuote: held, chainId: chainId
+            )
+        }
+        // Before the funding on Arc: Circle's largest fee is reserved, with the held quote or without it.
+        for step: WirexTradeStep in [.store, .submit, .fundRequest, .fundExecute] {
+            XCTAssertNil(resume("5000000", step), "\(step) with no quote")
+            XCTAssertNotNil(resume("5000001", step), "\(step) with no quote")
+            XCTAssertNil(resume("5000000", step, held: quote(side: .buy, amountIn: "5000000", transferFee: "20000")), "\(step) with the quote")
+            XCTAssertNotNil(resume("5000001", step, held: quote(side: .buy, amountIn: "5000001", transferFee: "20000")), "\(step) with the quote")
+        }
+        // Past the funding the fee was paid: the order's own amount counts.
+        XCTAssertNil(resume("9990000", .awaitOrder))
+        XCTAssertNotNil(resume("10010000", .awaitOrder))
+        // A quote of another order is not this order's: the order's own terms count.
+        let other = quote(side: .buy, amountIn: "1000000", transferFee: "0", orderId: "another-order")
+        XCTAssertNotNil(resume("9990000", .fundRequest, held: other))
+        // On Base the funding has no fee.
+        XCTAssertNil(resume("9990000", .fundRequest, chainId: "8453"))
+        XCTAssertNotNil(resume("9990000", .fundRequest, held: quote(side: .buy, amountIn: "9990000", transferFee: "20000"), chainId: "8453"))
+    }
+
+    func testTheSurfaceKeyChangesWithTheCompanyTheHostAndTheBearer() {
+        let base = TradeLogin.Snapshot(
+            bearer: "", ownerKey: "", chainId: "8453", companyId: "company-a", baasApiUrl: "https://api.example.invalid"
+        )
+        let scope = "production|8453|0x0000000000000000000000000000000000000001|key"
+        let key = TradeSession.key(scope: scope, base)
+        XCTAssertEqual(TradeSession.key(scope: scope, base), key)
+        let variants = [
+            TradeLogin.Snapshot(bearer: "", ownerKey: "", chainId: "8453", companyId: "company-b", baasApiUrl: base.baasApiUrl),
+            TradeLogin.Snapshot(bearer: "", ownerKey: "", chainId: "8453", companyId: base.companyId, baasApiUrl: "https://other.example.invalid"),
+            TradeLogin.Snapshot(bearer: "fake-bearer", ownerKey: "", chainId: "8453", companyId: base.companyId, baasApiUrl: base.baasApiUrl),
+        ]
+        for variant in variants { XCTAssertNotEqual(TradeSession.key(scope: scope, variant), key) }
+        XCTAssertFalse(TradeSession.key(scope: scope, variants[2]).contains("fake-bearer"))
+    }
+
+    func testTheSurfaceKeyTellsTwoBearersApartWithoutHoldingEither() {
+        let first = TradeSession.fingerprint("fake-bearer-a")
+        XCTAssertNotEqual(first, TradeSession.fingerprint("fake-bearer-b"))
+        XCTAssertEqual(first, TradeSession.fingerprint("fake-bearer-a"))
+        XCTAssertEqual(first.count, 16)
+        XCTAssertFalse(first.contains("fake"))
+        XCTAssertEqual(TradeSession.fingerprint(""), "")
     }
 
     func testTheLogShowsNoSecretOrPersonalData() {
@@ -228,13 +299,14 @@ final class TradeTabTests: XCTestCase {
 
     /// A quote with fake terms: USDC at 6 decimals on the USD side, a token at 18 on the other.
     private func quote(
-        side: WirexTradeSide, amountIn: String = "1", estimatedOut: String = "1", transferFee: String? = nil
+        side: WirexTradeSide, amountIn: String = "1", estimatedOut: String = "1", transferFee: String? = nil,
+        orderId: String = "00000000-0000-0000-0000-000000000001"
     ) -> WirexTradeQuote {
         let usdc = "0x0000000000000000000000000000000000000001"
         let token = "0x0000000000000000000000000000000000000002"
         let buy = side == .buy
         return WirexTradeQuote(
-            orderId: "00000000-0000-0000-0000-000000000001", market: .stock, side: side, symbol: "TEST", token: token,
+            orderId: orderId, market: .stock, side: side, symbol: "TEST", token: token,
             wallet: usdc, executionMethod: "System", tokenIn: buy ? usdc : token, amountIn: amountIn,
             tokenInDecimals: buy ? 6 : 18, tokenOut: buy ? token : usdc, estimatedAmountOut: estimatedOut,
             minimumAmountOut: estimatedOut, tokenOutDecimals: buy ? 18 : 6, recipient: usdc, returnTo: usdc,
